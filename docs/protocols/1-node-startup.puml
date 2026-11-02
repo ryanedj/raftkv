@@ -1,0 +1,95 @@
+' 1. Node startup
+' The reference for this protocol. The pseudo code in 1-node-startup.md
+' details each numbered step.
+
+@startuml node-startup
+
+skinparam style strictuml
+!pragma teoz true
+
+box "Maelstrom" #LightBlue
+participant "Maelstrom" as M
+end box
+
+box "Node" #LightBlue
+participant "runtime\n(maelstrom-node)" as R
+participant "handler" as H
+participant "core" as Core
+participant "map" as Map
+database "disk" as Disk
+end box
+
+note over R, Disk
+given what this node saved before, possibly nothing:
+<latex>t</latex> its term, <latex>v</latex> its vote, <latex>P</latex> its snapshot (the map up to entry <latex>P.\mathtt{index}</latex>, of term <latex>P.\mathtt{term}</latex>), <latex>L</latex> its log after it;
+<latex>P = \emptyset</latex> an empty map, with <latex>P.\mathtt{index} = P.\mathtt{term} = 0</latex>; the runtime handles each message in a task of its own
+end note
+
+M -> R : init: node_id, node_ids
+
+rnote over R #d1d5ef
+  1. record this node's id and the others', then call the handler
+end rnote
+
+rnote over R #ffffff
+  <latex>\scriptstyle \mathtt{me} \leftarrow \mathtt{node\_id},\ \ \mathtt{peers} \leftarrow \mathtt{node\_ids} \setminus \{\mathtt{me}\}</latex>
+end rnote
+
+R -> H : init
+
+rnote over H #d1d5ef
+  2. load what was saved
+end rnote
+
+H -> Disk : read
+Disk --> H : <latex>t, v, P, L</latex>, or nothing
+
+rnote over H #ffffff
+  <latex>\scriptstyle (t, v, P, L) = \begin{cases} (0, \bot, \emptyset, []) & \quad\text{if nothing was saved: a first start} \cr (t, v, P, L) & \quad\text{if it reads back whole} \cr \mathtt{stop} & \quad\text{otherwise} \end{cases}</latex>
+end rnote
+
+alt if <latex>(t, v, P, L) = \mathtt{stop}</latex>
+
+  rnote over H #d1d5ef
+    3. fail: no init_ok, the node exits
+  end rnote
+
+  H --> R : error
+  R --> M : nothing; the runtime ends with the error
+
+else
+
+  rnote over H #d1d5ef
+    4. rebuild the map, start the core, start the loop
+  end rnote
+
+  rnote over H #ffffff
+    // <latex>\scriptstyle s</latex> the core's seed, drawn from the OS; <latex>\scriptstyle I</latex> the channel to the loop
+  end rnote
+
+  H -> Map : <latex>P</latex>
+  H -> Core : <latex>\mathtt{me}, \mathtt{peers}, s, t, v, P, L</latex>
+
+  ref over H, Disk : call 2. node loop, on a thread of its own, reading <latex>I</latex>
+
+  H --> R : ok
+  R --> M : init_ok
+
+  group every later message
+
+    M -> R : <latex>m</latex>
+    R -> H : <latex>m</latex>
+
+    rnote over H #d1d5ef
+      5. pass it to the loop
+    end rnote
+
+    rnote over H #ffffff
+      <latex>\scriptstyle m \to I</latex>; before step 4 has run, <latex>\scriptstyle m</latex> is dropped: a lost message
+    end rnote
+
+  end
+
+end
+
+@enduml

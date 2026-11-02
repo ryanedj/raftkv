@@ -1,0 +1,92 @@
+' 3. Election
+' The reference for this protocol. The pseudo code in 3-election.md
+' details each numbered step.
+
+@startuml election
+
+skinparam style strictuml
+!pragma teoz true
+
+box "Candidate" #LightBlue
+participant "candidate c" as C
+end box
+
+box "Voters" #LightBlue
+collections "each other node w" as W
+end box
+
+note over C, W
+given for each node: <latex>t</latex> its term, <latex>v</latex> its vote in <latex>t</latex> (<latex>\bot</latex> none), <latex>(i_{last}, t_{last})</latex> the index and term of its last entry (its snapshot's if its log is empty);
+<latex>n</latex> the number of nodes, <latex>q = \lfloor n/2 \rfloor + 1</latex> a majority; <latex>E</latex> the base election timeout, in ticks;
+each node's term and vote are saved before anything it sends leaves (see 2)
+end note
+
+group on each tick, for a follower or a candidate
+
+  rnote over C #d1d5ef
+    1. no leader heard and no vote granted
+    for its timeout: become a candidate
+  end rnote
+
+  rnote over C #ffffff
+    <latex>\scriptstyle t \leftarrow t + 1,\ \ v \leftarrow c,\ \ V \leftarrow \{c\},\ \ \mathtt{timeout} \leftarrow \mathtt{random}[E, 2E)</latex>
+  end rnote
+
+  rnote over C #d1d5ef
+    2. ask every other node for its vote
+  end rnote
+
+  C -> W : RequestVote <latex>(t, c, i_{last}, t_{last})</latex>
+
+  rnote over W #d1d5ef
+    3. a higher term: adopt it, become a follower
+  end rnote
+
+  rnote over W #ffffff
+    <latex>\scriptstyle \text{if } t > t_w: \quad t_w \leftarrow t,\ \ v_w \leftarrow \bot,\ \ \mathtt{follower}</latex>
+  end rnote
+
+  rnote over W #d1d5ef
+    4. grant, or refuse
+  end rnote
+
+  rnote over W #ffffff
+    <latex>\scriptstyle g = \begin{cases} \mathtt{yes} & \quad\text{if } t = t_w \ \wedge\ v_w \in \{\bot, c\} \ \wedge\ (t_{last} > t_{w,last} \ \vee\ (t_{last} = t_{w,last} \wedge i_{last} \geq i_{w,last})) \cr \mathtt{no} & \quad\text{otherwise} \end{cases}</latex>
+  end rnote
+
+  opt if <latex>g = \mathtt{yes}</latex>
+    rnote over W #ffffff
+      <latex>\scriptstyle v_w \leftarrow c</latex>, its election timer restarts
+    end rnote
+  end
+
+  W --> C : <latex>(t_w, g)</latex>
+
+  rnote over C #d1d5ef
+    5. count the votes of this term
+  end rnote
+
+  rnote over C #ffffff
+    <latex>\scriptstyle \text{if } t_w > t: \text{ step 3, as a follower};\quad \text{if } g = \mathtt{yes} \wedge t_w = t \wedge c \text{ still a candidate}: \ V \leftarrow V \cup \{w\}</latex>
+  end rnote
+
+  alt if <latex>|V| \geq q</latex>
+
+    rnote over C #ffffff
+      <latex>\scriptstyle \mathtt{leader};\ \ \forall p \neq c: \ \mathtt{next}[p] \leftarrow i_{last} + 1,\ \ \mathtt{match}[p] \leftarrow 0;\ \ \text{append a no-op of term } t</latex>
+    end rnote
+
+    ref over C, W : call 4. replication, at once
+
+  else no majority yet
+
+    rnote over C #d1d5ef
+      6. a leader of term <latex>\geq t</latex> heard: follower (see 4);
+      its timeout again: back to step 1
+    end rnote
+
+  end
+
+end
+
+@enduml

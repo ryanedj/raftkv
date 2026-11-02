@@ -1,0 +1,120 @@
+' 2. Node loop
+' The reference for this protocol. The pseudo code in 2-node-loop.md
+' details each numbered step.
+
+@startuml node-loop
+
+skinparam style strictuml
+!pragma teoz true
+
+box "Maelstrom" #LightBlue
+collections "clients" as Clients
+collections "other nodes" as Others
+end box
+
+box "Node" #LightBlue
+participant "node" as Node
+participant "core" as Core
+participant "map" as Map
+database "disk" as Disk
+end box
+
+note over Node, Disk
+given the core and the map from startup (see 1); this loop runs on a thread of its own: messages reach it through
+a channel fed by maelstrom-node's handler, and it sends through maelstrom-node's runtime (Raft's messages with send, never reply);
+<latex>i</latex> an input, <latex>o</latex> the core's output for it: <latex>o.\mathtt{save}</latex> (term and vote, if changed), <latex>o.\mathtt{entries}</latex> (new log entries, from an index),
+<latex>o.\mathtt{send}</latex> (messages, each to a node), <latex>o.\mathtt{committed}</latex> (entries newly committed, in log order),
+<latex>o.\mathtt{proposed}</latex> (for a proposal: the entry appended, or <latex>\bot</latex> if not leading), <latex>o.\mathtt{install}</latex> (a snapshot from the leader, installed by the core)
+end note
+
+group while the node runs
+
+  alt a message from another node
+
+    Others -> Node : <latex>m</latex>
+
+  else a client request
+
+    Clients -> Node : read, write or cas
+
+  else the timer
+
+    rnote over Node #d1d5ef
+      a tick
+    end rnote
+
+  end
+
+  rnote over Node #d1d5ef
+    1. take the next input, one at a time
+  end rnote
+
+  rnote over Node #ffffff
+    <latex>\scriptstyle i \in \{\mathtt{tick},\ \mathtt{message}(\mathtt{from}, m),\ \mathtt{propose}(\mathtt{command}),\ \mathtt{read}(\mathtt{id})\}</latex>
+    // a read is <latex>\scriptstyle \mathtt{read}</latex> with the read index switch on (9), <latex>\scriptstyle \mathtt{propose}</latex> otherwise
+  end rnote
+
+  rnote over Node #d1d5ef
+    2. step the core
+  end rnote
+
+  Node -> Core : <latex>i</latex>
+  Core --> Node : <latex>o</latex>
+
+  opt if <latex>i = \mathtt{propose}</latex>
+    ref over Clients, Node : call 6. client request: refuse, or note who waits on <latex>o.\mathtt{proposed}</latex>
+  end
+
+  rnote over Node #d1d5ef
+    3. save, then sync
+  end rnote
+
+  Node -> Disk : <latex>o.\mathtt{save},\ o.\mathtt{entries}</latex>, then sync; <latex>o.\mathtt{install}</latex> as in 8
+
+  alt if the save or the sync fails
+
+    rnote over Node #d1d5ef
+      4. print why and exit, sending nothing
+    end rnote
+
+  else
+
+    rnote over Node #d1d5ef
+      5. send
+    end rnote
+
+    Node -> Others : <latex>\forall (\mathtt{to}, m) \in o.\mathtt{send}</latex>
+
+    rnote over Node #d1d5ef
+      6. apply, in log order
+    end rnote
+
+    opt if <latex>o.\mathtt{install} \neq \bot</latex>
+      ref over Clients, Map : call 8. snapshots: load it into the map, answer the clients it covers (6)
+    end
+
+    group for each <latex>e \in o.\mathtt{committed}</latex>
+
+      ref over Node, Map : call 7. apply to the map
+
+      ref over Clients, Node : call 6. client request: answer whoever waits on <latex>e</latex>
+
+    end
+
+    ref over Clients, Map : call 9. faster reads: answer the reads ready, refuse the reads refused
+
+    opt if the log is long enough
+
+      rnote over Node #d1d5ef
+        7. take a snapshot
+      end rnote
+
+      ref over Node, Disk : call 8. snapshots
+
+    end
+
+  end
+
+end
+
+@enduml

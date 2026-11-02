@@ -1,0 +1,94 @@
+' 8. Snapshots
+' The reference for this protocol. The pseudo code in 8-snapshots.md
+' details each numbered step.
+
+@startuml snapshots
+
+skinparam style strictuml
+!pragma teoz true
+
+box "Leader" #LightBlue
+participant "leader l" as L
+database "its disk" as LD
+end box
+
+box "Follower" #LightBlue
+participant "follower f" as F
+database "its disk" as FD
+end box
+
+note over L, FD
+given for each node: <latex>M</latex> its map, <latex>a</latex> its last applied index, <latex>c</latex> its commit index, <latex>\mathit{Log}</latex> its log, <latex>\mathit{term}(i)</latex> the term of entry <latex>i</latex>;
+<latex>P = (M, P.\mathtt{index}, P.\mathtt{term})</latex> its snapshot; <latex>N</latex> how many entries the log may hold before a snapshot;
+steps 1 and 2 run on every node, shown here on <latex>l</latex>
+end note
+
+== Taking a snapshot (from 2, step 7) ==
+
+rnote over L #d1d5ef
+  1. log long enough: snapshot the map
+end rnote
+
+rnote over L #ffffff
+  <latex>\scriptstyle \text{if } |\mathit{Log}| > N: \quad P \leftarrow (M, a, \mathit{term}(a))</latex>
+end rnote
+
+rnote over L #d1d5ef
+  2. replace the snapshot file, then the log
+end rnote
+
+L -> LD : <latex>P</latex> to a temporary file, sync, rename over the snapshot, sync the folder
+L -> LD : term-and-vote and <latex>\mathit{Log}(P.\mathtt{index} \ldots]</latex> the same way, over the log
+
+rnote over L #ffffff
+  core: <latex>\scriptstyle \mathit{Log} \leftarrow \mathit{Log}(P.\mathtt{index} \ldots]</latex>
+end rnote
+
+== Bringing a follower up to date (from 4, step 1) ==
+
+opt if <latex>\mathit{next}[f] - 1 < P.\mathtt{index}</latex>
+
+  rnote over L #d1d5ef
+    3. send the whole snapshot
+  end rnote
+
+  L -> F : InstallSnapshot <latex>(t, l, P.\mathtt{index}, P.\mathtt{term}, M)</latex>
+
+  rnote over F #d1d5ef
+    4. a leader of its term, or refuse (as in 4, step 2)
+  end rnote
+
+  alt if <latex>P.\mathtt{index} \leq c_f</latex>
+
+    rnote over F #d1d5ef
+      5. nothing new: keep its own state
+    end rnote
+
+  else
+
+    rnote over F #d1d5ef
+      6. install it
+    end rnote
+
+    F -> FD : <latex>P</latex> and the log kept, as in step 2
+
+    rnote over F #ffffff
+      <latex>\scriptstyle \mathit{Log}_f \leftarrow \begin{cases} \mathit{Log}_f(P.\mathtt{index} \ldots] & \quad\text{if } \mathit{term}_f(P.\mathtt{index}) = P.\mathtt{term} \cr [\,] & \quad\text{otherwise} \end{cases}</latex>
+      <latex>\scriptstyle M_f \leftarrow M,\ \ c_f \leftarrow a_f \leftarrow P.\mathtt{index}</latex>
+    end rnote
+
+    ref over F, FD : call 6. client request: answer the clients it covers
+
+  end
+
+  F --> L : <latex>(t_f, \mathtt{ok}, m = P.\mathtt{index})</latex>
+
+  rnote over L #d1d5ef
+    7. take the reply into account, as in 4, step 5
+  end rnote
+
+  ref over L : call 5. commit rule
+
+end
+
+@enduml

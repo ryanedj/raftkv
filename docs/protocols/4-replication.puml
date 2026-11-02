@@ -1,0 +1,106 @@
+' 4. Replication
+' The reference for this protocol. The pseudo code in 4-replication.md
+' details each numbered step.
+
+@startuml replication
+
+skinparam style strictuml
+!pragma teoz true
+
+box "Leader" #LightBlue
+participant "leader l" as L
+end box
+
+box "Follower" #LightBlue
+participant "follower f" as F
+end box
+
+note over L, F
+given for each node: <latex>t</latex> its term, <latex>\mathit{Log}</latex> its log, <latex>\mathit{last}</latex> its last index, <latex>c</latex> its commit index, <latex>s</latex> its snapshot's last index;
+<latex>\mathit{term}(i)</latex> the term of entry <latex>i</latex> (the snapshot's last term for <latex>i = s</latex>); for the leader, <latex>\mathit{next}[f]</latex> and <latex>\mathit{match}[f]</latex>;
+<latex>H</latex> the heartbeat interval, in ticks, each node's saves happen before anything it sends leaves (see 2)
+end note
+
+group on each tick, while l leads
+
+  rnote over L #d1d5ef
+    1. send each follower what it lacks
+  end rnote
+
+  rnote over L #ffffff
+    <latex>\scriptstyle p = \mathit{next}[f] - 1,\ \ E = \mathit{Log}[\mathit{next}[f] \ldots \mathit{last}];\ \ \text{sent if } E \neq [\,] \text{ or } H \text{ ticks since the last send to } f</latex>
+  end rnote
+
+  alt if <latex>p < s</latex>
+
+    ref over L, F : call 8. snapshots: InstallSnapshot
+
+  else
+
+    L -> F : AppendEntries <latex>(t, l, p, \mathit{term}(p), E, c)</latex>
+
+    rnote over F #d1d5ef
+      2. a leader of its term, or refuse
+    end rnote
+
+    rnote over F #ffffff
+      <latex>\scriptstyle \text{if } t > t_f: \text{ adopt it (3, step 3)};\quad \text{if } t = t_f: \ \mathtt{follower},\ \text{timer restarts},\ \mathit{leader} \leftarrow l</latex>
+    end rnote
+
+    rnote over F #d1d5ef
+      3. check the entry before the new ones
+    end rnote
+
+    rnote over F #ffffff
+      <latex>\scriptstyle \mathit{ok} = (t = t_f) \ \wedge\ (p \leq s_f \ \vee\ (p \leq \mathit{last}_f \wedge \mathit{term}_f(p) = \mathit{term}(p)))</latex>
+    end rnote
+
+    alt if <latex>\mathit{ok}</latex>
+
+      rnote over F #d1d5ef
+        4. keep what matches, replace what conflicts
+      end rnote
+
+      rnote over F #ffffff
+        // <latex>\scriptstyle e</latex> the first entry of <latex>\scriptstyle E</latex> past <latex>\scriptstyle s_f</latex> that <latex>\scriptstyle \mathit{Log}_f</latex> lacks or holds with another term
+        <latex>\scriptstyle \text{if } \exists e: \ \mathit{Log}_f \leftarrow \mathit{Log}_f[\ldots e.\mathtt{index}) \mathbin{+\!\!+} E[e \ldots];\quad \text{otherwise } \mathit{Log}_f \text{ unchanged}</latex>
+        <latex>\scriptstyle c_f \leftarrow \max(c_f, \min(c, p + |E|))</latex>
+      end rnote
+
+      F --> L : <latex>(t_f, \mathtt{ok}, m = p + |E|)</latex>
+
+    else
+
+      F --> L : <latex>(t_f, \mathtt{refused}, p, h = \mathit{last}_f)</latex>
+
+    end
+
+    rnote over L #d1d5ef
+      5. take the reply into account
+    end rnote
+
+    rnote over L #ffffff
+      <latex>\scriptstyle \text{if } t_f > t: \text{ step 3 of 3, as a follower}</latex>
+    end rnote
+
+    alt if <latex>\mathtt{ok} \wedge t_f = t</latex>
+
+      rnote over L #ffffff
+        <latex>\scriptstyle \mathit{match}[f] \leftarrow \max(\mathit{match}[f], m),\ \ \mathit{next}[f] \leftarrow \max(\mathit{next}[f], \mathit{match}[f] + 1)</latex>
+      end rnote
+
+      ref over L : call 5. commit rule
+
+    else <latex>\mathtt{refused} \wedge t_f = t \wedge p = \mathit{next}[f] - 1</latex>
+
+      rnote over L #ffffff
+        <latex>\scriptstyle \mathit{next}[f] \leftarrow \max(1, \min(\mathit{next}[f] - 1, h + 1))</latex>, resent at the next tick
+      end rnote
+
+    end
+
+  end
+
+end
+
+@enduml

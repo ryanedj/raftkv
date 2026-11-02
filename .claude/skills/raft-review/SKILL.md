@@ -1,0 +1,65 @@
+---
+name: raft-review
+description: Review a finished build step of raftkv (L1 to L8) against docs/DESIGN.md and the protocols in docs/protocols/, and report each problem with a suggested fix, without editing any file. Use it whenever the user says they finished a step or part of one, asks for a review of their uncommitted work, or asks whether their code matches the design or a protocol, even without the word "review" (for example "done with the election, does it hold up?" or "check my replication against protocol 4").
+argument-hint: "[step, e.g. L3] [files to narrow the review]"
+context: fork
+agent: general-purpose
+background: false
+allowed-tools: Bash(bash "${CLAUDE_SKILL_DIR}/checks.sh")
+---
+
+# Review a step of raftkv
+
+You are reviewing a build step of raftkv, a learning project. Explain each problem well enough that its cause is understood, and suggest a fix. Don't edit any file: your report goes back to the main session, where the fixes are decided.
+
+Request: $ARGUMENTS
+
+## Facts gathered before you started
+
+git, the formatter and the linter have already run. Their output, with each exit code:
+
+!`bash "${CLAUDE_SKILL_DIR}/checks.sh"`
+
+## What to review
+
+- The step: the one the request names (L1 to L8). If it names none, work it out from the changed files and say which step you assumed.
+- The code: the changes above, and the new files listed by git status, read in full. If the request names files or folders, review only those.
+- If nothing changed and no files are named, say so and stop.
+
+## What to review against
+
+Read these before the code, so you judge the code against the design and not the other way round:
+
+1. The step's row in the build order of `docs/DESIGN.md`, and every section of DESIGN.md the row's topics touch.
+2. The protocols the row names, in `docs/protocols/`: the pseudo code, and the exits table if it has one.
+3. If the project's private instructions point to implementation notes, the section of those notes for this step.
+
+## What to leave to the tools
+
+The formatter and clippy have already judged layout and the lints set in the root `Cargo.toml`. Give their result in one line (clean, or how many problems and in which files) and don't repeat their findings. If clippy couldn't compile the code, say so: the rest of the review still holds, but the tools' verdict is missing.
+
+## Non-goals, assumptions and later versions
+
+DESIGN.md lists non-goals, assumptions and later versions. The user chose to leave these out, so don't raise anything they cover as a problem: no pre-vote, no membership changes, no forwarding to the leader, no duplicate detection. Watch for look-alikes: a follower refusing a client is the design, but a follower refusing with a definite error after it proposed something breaks Maelstrom's rule on definite errors.
+
+## Report
+
+Start with the tools' line. Then up to three groups, most serious problem first in each. Anything that breaks safety, such as a vote or an acknowledgement leaving before what it depends on is synced, comes before the rest. Leave out empty groups.
+
+1. Breaks the design: the code does something DESIGN.md or a protocol rules out, or misses something they require.
+2. Code and design disagree: the code may be the better choice. Say why, and leave the decision to the user.
+3. Missing tests: DESIGN.md asks for one test per row of the exits tables (protocols 1 and 6), Figure 8 replayed step by step, Figure 13's rules 6 and 7, the failing-file tests, and the simulation's checks.
+
+Write each problem like this:
+
+> `raft/src/election.rs:88`: the vote is granted without being put in the step's output to save.
+> Protocol 3, step 4: a granted vote goes into `output.save`, and the node loop syncs it before the reply leaves (protocol 2, step 3).
+> What goes wrong: the node votes, crashes before syncing, restarts with no vote, and votes for another candidate in the same term: two leaders in one term.
+> Where to look: protocol 3's `on_request_vote`, and what the code puts in the output.
+> Fix: set `output.save` to the new term and vote in the branch that grants it.
+
+"What goes wrong" is a concrete case: an input or an event, and the wrong outcome. If you can't name one, it's probably a matter of taste; leave it out. "Where to look" points to part of the design, a protocol step, or documentation (Rust, a crate, the Raft paper). "Fix" is a few words or a short snippet; when the fix is a design choice rather than a slip, say so and leave it to the main session.
+
+End with one line, "Left out on purpose:", listing what you noticed but didn't raise, each with the section of DESIGN.md it falls under, or "nothing".
+
+Write plainly: short sentences, no bold. Say when you're not sure something is a problem, for example a library behaviour you couldn't check in its documentation.

@@ -1,0 +1,75 @@
+' 0. Parties
+' Who does what, and who calls or reads whom, on a high level.
+' The protocol numbers point to the files that detail each party.
+
+@startuml parties
+
+left to right direction
+skinparam defaultTextAlignment left
+skinparam rectangle {
+  BackgroundColor #d1d5ef
+}
+skinparam database {
+  BackgroundColor #ffffff
+}
+
+rectangle "Maelstrom" #LightBlue {
+  rectangle maelstrom [
+    **Maelstrom**
+    ----
+    starts the nodes, sends init
+    its network delays, reorders and loses
+    messages, and partitions the nodes
+  ]
+  rectangle clients [
+    **clients**
+    ----
+    read, write and cas on single keys
+    record each request and answer
+  ]
+  rectangle checker [
+    **checker**
+    ----
+    judges the history: linearizable or not
+  ]
+}
+
+rectangle "Each node" #LightBlue {
+  rectangle node [
+    **node** (1 to 9)
+    ----
+    runs Raft: elections, replication, commits
+    saves to disk before it responds or votes
+    applies committed entries to its map
+    takes snapshots
+    answers clients
+  ]
+  database disk [
+    **disk**
+    ----
+    term and vote
+    log
+    snapshot
+  ]
+}
+
+rectangle "Tests" #LightBlue {
+  rectangle simulation [
+    **simulation**
+    ----
+    in cargo test, takes Maelstrom's place
+    loses, delays, reorders and duplicates
+    messages, partitions the nodes
+    crashes, restarts and pauses nodes
+    checks Raft's safety at every step
+  ]
+}
+
+maelstrom --> node : starts, init;\ndelivers messages
+clients --> node : requests;\ngets answers
+node --> node : messages to the other nodes (3, 4, 8, 9)
+node --> disk : saves, syncs;\nreads at startup
+clients --> checker : the history
+simulation --> node : drives, in Maelstrom's place
+
+@enduml

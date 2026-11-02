@@ -1,0 +1,2 @@
+# Read by bash, which would keep a "\r" at the end of each line (core.autocrlf is true on Windows)
+*.sh text eol=lf

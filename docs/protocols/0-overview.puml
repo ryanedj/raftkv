@@ -1,0 +1,148 @@
+' 0. Overview
+' How the parties interact, from startup to the checker's verdict, on a high level.
+' Each phase names the protocols that detail it.
+
+@startuml overview
+
+skinparam style strictuml
+!pragma teoz true
+
+box "Maelstrom" #LightBlue
+participant "Maelstrom" as M
+collections "clients" as Clients
+participant "checker" as Checker
+end box
+
+box "Node A" #LightBlue
+participant "node A" as A
+database "disk" as AD
+end box
+
+box "The other nodes" #LightBlue
+collections "other nodes" as O
+database "their disks" as OD
+end box
+
+note over M, OD
+every message goes through Maelstrom's network, which delays, reorders and loses messages, and partitions the nodes;
+each node handles one input at a time: a tick, a message or a client request (2);
+all nodes start as followers, and A becomes the leader below
+end note
+
+== Startup (1) ==
+
+M -> A : init: node_id, node_ids
+M -> O : init
+
+A -> AD : read term, vote, log, snapshot
+
+rnote over A #d1d5ef
+  start as a follower
+end rnote
+
+A --> M : init_ok
+O --> M : init_ok
+
+== Election (3) ==
+
+rnote over A #d1d5ef
+  no leader heard from for a while:
+  a new term, a vote for itself
+end rnote
+
+A -> AD : term and vote, on disk
+
+A -> O : asks for votes: term, last log entry
+O -> OD : term and vote, on disk, before answering
+O --> A : votes
+
+rnote over A #d1d5ef
+  votes from a majority: leader,
+  a no-op entry in its log (4)
+end rnote
+
+== A client request (6, with 4, 5 and 7) ==
+
+Clients -> A : write, cas or read
+
+note over Clients
+  a request to another node is
+  refused, naming the leader (6)
+end note
+
+A -> AD : appended to its log, on disk
+
+A -> O : new entries (4)
+O -> OD : on disk, before acknowledging
+O --> A : acknowledged
+
+rnote over A #d1d5ef
+  on a majority: committed (5)
+end rnote
+
+rnote over A, O #d1d5ef
+  applied to each map, in log order (7)
+end rnote
+
+A --> Clients : answer
+
+== A partition ==
+
+M -> M : cuts the network in two
+
+rnote over A, O #d1d5ef
+  the side without a majority can't commit;
+  the majority side elects a new leader, in a higher term (3)
+end rnote
+
+rnote over A #d1d5ef
+  on hearing the higher term: A steps down,
+  its uncommitted entries get replaced (4)
+end rnote
+
+A --> Clients : as each waiting request's index gets applied: its result, or 11 if another entry took its place (6)
+
+== Snapshots (8) ==
+
+rnote over A, O #d1d5ef
+  log long enough: the map is saved with the last
+  applied entry's index and term, the log before it dropped
+end rnote
+
+A -> AD : snapshot, on disk
+
+opt if a follower needs an entry the leader dropped
+
+  A -> O : the snapshot
+  O -> OD : on disk
+
+  rnote over O #d1d5ef
+    keeps its entries after the snapshot only
+    if its log holds the snapshot's last entry
+  end rnote
+
+end
+
+== A faster read (9) ==
+
+Clients -> A : read
+
+rnote over A #d1d5ef
+  makes sure it still leads: a round
+  acknowledged by a majority, no log entry (9)
+end rnote
+
+A --> Clients : value
+
+== End of the test ==
+
+Clients -> Checker : the history: every request and answer, with times
+
+rnote over Checker #d1d5ef
+  could a single copy of the map
+  have given these answers?
+end rnote
+
+Checker --> M : linearizable, or the anomaly found
+
+@enduml
