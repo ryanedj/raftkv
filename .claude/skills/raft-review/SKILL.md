@@ -16,7 +16,7 @@ Request: $ARGUMENTS
 
 ## Facts gathered before you started
 
-git, the formatter and the linter have already run. Their output, with each exit code:
+git, the formatter, the linter and the tests have already run. Their output, with each exit code:
 
 !`bash "${CLAUDE_SKILL_DIR}/checks.sh"`
 
@@ -36,7 +36,7 @@ Read these before the code, so you judge the code against the design and not the
 
 ## What to leave to the tools
 
-The formatter and clippy have already judged layout and the lints set in the root `Cargo.toml`. Give their result in one line (clean, or how many problems and in which files) and don't repeat their findings. If clippy couldn't compile the code, say so: the rest of the review still holds, but the tools' verdict is missing.
+The formatter and clippy have already judged layout and the lints set in the root `Cargo.toml`, and `cargo test` has run. Give their result in one line (clean, or how many problems and in which files, and how many tests passed or failed) and don't repeat their findings. If clippy or the tests couldn't compile the code, say so: the rest of the review still holds, but the tools' verdict is missing. A failing test is a finding: say which, and what it points to.
 
 ## Non-goals, assumptions and later versions
 

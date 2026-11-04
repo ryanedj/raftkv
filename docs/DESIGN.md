@@ -1,7 +1,7 @@
 # raftkv
 A key-value store replicated with Raft, checked for linearizability by Maelstrom.
 
-Status: design done, last changed 2026-11-02. Build not started.
+Status: L1 done, last changed 2026-11-03.
 
 ## What it does
 
@@ -85,7 +85,7 @@ Before a protocol is final, I compare it with how the projects below handle the 
 
 ### Maelstrom I/O
 
-- The node uses `maelstrom-node` 0.1.6, the crate of Maelstrom's own Rust demo. It runs on tokio and handles each message in its own task. To keep one input at a time, the node's handler only puts each message on a std channel. The loop runs on its own thread, so its syncs block nothing else. It waits on the channel with `recv_timeout` until the next tick, and sends through the crate after entering its runtime (tokio's `Handle::enter`).
+- The node uses `maelstrom-node` 0.1.6, the crate of Maelstrom's own Rust demo. It runs on tokio and handles each message in its own task. To keep one input at a time, the node's handler only puts each message on a std channel. The loop runs on its own thread, so its syncs block nothing else. It waits on the channel with `recv_timeout` until the next tick, and sends through the crate after entering its runtime (tokio's `Handle::enter`). Stdin is read on a thread of the node's own and handed to the crate's `run_with`, since tokio's stdin read can't be cancelled and would keep a failing node running until the next line.
 - The crate sends `init_ok` after the handler returns, and none if it fails, so the node loads its saved state in the `init` handler ([1. Node startup](protocols/1-node-startup.md)). It also drops any message carrying `in_reply_to` that none of its own calls waits for, so Raft's messages are sent with `send`. Only answers to clients use `reply`.
 - *Why:* reading and answering Maelstrom's messages comes ready-made, from the official demo. The cost is tokio, futures and async-trait in `node`, and the channel.
 
@@ -129,7 +129,7 @@ Before a protocol is final, I compare it with how the projects below handle the 
 
 ### Cargo workspace
 
-- Two crates, as in Tally. `raft` holds the core, with the simulation as its integration tests, and depends on `oorandom` and `serde`. `node` is the Maelstrom binary, a thin `main.rs` over a library (wire format, map, on-disk log, loop), and depends on `raft`, `maelstrom-node`, `tokio`, `serde_json` and `crc32fast`. *Why:* the node's dependencies stay out of the core. 
+- Two crates, as in Tally. `raft` holds the core, with the simulation as its integration tests, and depends on `oorandom` and `serde`. `node` is the Maelstrom binary, a thin `main.rs` over a library (wire format, map, on-disk log, loop), and depends on `raft`, `maelstrom-node`, `tokio`, `async-trait`, `serde`, `serde_json` and `crc32fast`. *Why:* the node's dependencies stay out of the core. 
 - `raft` is `#![no_std]`, using the `alloc` crate. *Why:* the compiler then refuses files, sockets, clocks and threads in the core, and std's `HashMap` too, whose random seed changes iteration order between runs and would break replays (`BTreeMap` keeps a fixed order). `oorandom` is already `no_std`, and `serde` works with `alloc` instead of `std`. Its tests may still use std. Any dependency added to `raft` must support `no_std`.
 - Lints, set once in the root `Cargo.toml` (`unsafe_code = "forbid"`, clippy's `unwrap_used` and `indexing_slicing`).
 
@@ -151,10 +151,12 @@ In `docs/protocols/`. Each has a `.puml` sequence diagram, which is the referenc
 ## Tests
 
 - Integration tests, one test binary per crate (`tests/it/main.rs`), one module per topic.
+- Unit tests (`#[cfg(test)] mod tests` in a source file) only for what the public API can't reach, such as a node loop that has stopped.
 - `raft/tests/it/` covers election (3), replication (4), commit with Figure 8 replayed step by step (5), snapshots with Figure 13's rules 6 and 7 (8), faster reads (9), and the simulation. Known scenarios are written step by step, and the simulation covers the rest.
 - `node/tests/it/` covers Maelstrom's messages, the map (one test per row of [6. Client request](protocols/6-client-request.md)'s exits table that the map decides), the on-disk log (replay, an entry replacing what follows it, a damaged last record dropped), and one test per row of [1. Node startup](protocols/1-node-startup.md)'s exits table.
 - A file that fails on purpose on an append, a sync or a rename checks that the node then exits without sending.
-- Each build step below also has a Maelstrom run.
+- Each build step below also has a Maelstrom run, through `scripts/lin-kv.sh`, which exits with Maelstrom's code (0 valid, 1 invalid, 2 unknown, 3 when the run couldn't happen).
+- CI (GitHub Actions), on each push and pull request to `main`: `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows (as tikv/raft-rs tests on several systems), and `scripts/lin-kv.sh` with the current step's options, which must pass.
 
 ## Claude skills
 

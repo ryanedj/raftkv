@@ -4,9 +4,9 @@
 - `init`: Maelstrom's first message to the node, with `node_id` (this node) and `node_ids` (every node, this one included); the runtime records both before calling the handler
 - `disk`: what this node saved before, possibly nothing (a first start)
 
-**Output:** a running node: its core and map, handed to [2. Node loop](2-node-loop.md) on a thread of its own, and `init_ok` sent by the runtime; or an exit, without `init_ok`. After that, every message handed to the loop.
+**Output:** a running node: its core and map, handed to [2. Node loop](2-node-loop.md) on a thread of its own, and `init_ok` sent by the runtime; or an exit, without `init_ok`. After that, every message handed to the loop, until stdin closes and the loop has answered them all.
 
-**Calls:** [2. Node loop](2-node-loop.md), at step 4.
+**Calls:** [2. Node loop](2-node-loop.md), at step 4, and waits for it to end at step 6.
 
 **Called by:** the user.
 
@@ -17,7 +17,20 @@ The [sequence diagram](1-node-startup.puml) is the reference. Each numbered step
 ```text
 function main():
     runtime = maelstrom_node_runtime(handler = NodeHandler(disk, inputs: unset))
-    result = runtime.run()
+    start a thread: copy each line of stdin to stdin_lines, until one isn't UTF-8
+    result = runtime.run(stdin_lines)
+
+    // 6. Stdin closed: the loop answers what it was handed, then stops
+    if inputs is set:
+        close inputs
+        stopped = wait for the loop's thread to end
+        if stopped is Error:
+            print(stopped.error)
+            exit(1)
+        wait for the runtime's last sends
+    if a line of stdin wasn't UTF-8:
+        print why
+        exit(1)
     if result is Error:
         print(result.error)
         exit(1)
@@ -50,13 +63,18 @@ function NodeHandler.process(runtime, message):
     // 5. Pass it to the loop
     if inputs is unset:
         return Ok
-    inputs.send(message)
+    if inputs.send(message) is Error:
+        return Error("the node loop has stopped")
     return Ok
 ```
 
 `empty_snapshot` is an empty map, with `last_index` and `last_term` both 0. The core keeps the snapshot so that, as leader, it can send it to a follower behind it ([8. Snapshots](8-snapshots.md), step 3). `disk.read_all` reads the snapshot file, then replays the log (DESIGN, On-disk format): the last term-and-vote record wins, an entry replaces every entry from its index on, entries the snapshot covers are skipped, and a cut or damaged last record is dropped, since it was never fully synced. A damaged record before the last one, or a snapshot file that doesn't read back, is `Damaged`.
 
-The runtime sends `init_ok` after the handler returns, and none when it returns an error that isn't an RPC error; `run` then ends with that error (DESIGN, Maelstrom I/O). A message that arrives before step 4 has run (another node may start sending while this one loads) is dropped, as a lost message, which Raft tolerates. The channel is a std channel: sending into it never waits, so the runtime's tasks never block.
+The runtime sends `init_ok` after the handler returns, and none when it returns an error that isn't an RPC error; `run` then ends with that error (DESIGN, Maelstrom I/O). A message that arrives before step 4 has run (another node may start sending while this one loads) is dropped, as a lost message, which Raft tolerates. The channel is a std channel: sending into it never waits, so the runtime's tasks never block. A send fails only once the loop has stopped, which a panic would do, the handler's error then ends the runtime, so the node exits rather than read messages it never answers (DESIGN, Assumptions: a node follows the protocol or stops).
+
+The node reads stdin on a thread of its own and hands the lines to the runtime (`maelstrom-node`'s `run_with`). tokio's own stdin read can't be cancelled, and a runtime waits for it when it ends, so an error would otherwise keep the node running until the next line came in. A line that isn't a JSON message ends the runtime with an error, and the node exits. That includes a line that isn't UTF-8, which JSON must be (RFC 8259, §8.1): on such a line the runtime would stop reading for good, so the thread stops there instead, the runtime sees the end of its input, and the node exits with the reason once the loop has answered what it was handed (step 6).
+
+Step 6 runs when stdin closes. `run` returns once the runtime's own tasks are done, but the loop may still hold messages, and since it keeps the runtime, which keeps the handler and so `inputs`, the channel can't close by itself. Closing `inputs` lets the loop answer what it was handed and return ([2. Node loop](2-node-loop.md)); its answers go out before the node exits. Maelstrom never takes this path, since it kills each node at the end of a test, it makes the end of a run deterministic for the tests.
 
 ## Exits
 
@@ -66,3 +84,6 @@ The runtime sends `init_ok` after the handler returns, and none when it returns 
 | Saved state reads back whole | sent | the loop, as a follower in the saved term |
 | Saved state damaged or unreadable | not sent | exit, with the reason printed |
 | A message before step 4 | | dropped |
+| A message once the loop has stopped | | exit, with the reason printed |
+| A line that isn't a JSON message | | exit, with the reason printed |
+| Stdin closed | | every message handed to the loop answered, then exit |

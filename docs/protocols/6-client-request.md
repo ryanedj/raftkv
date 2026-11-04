@@ -1,18 +1,18 @@
 # 6. Client request
 
 **Inputs:** given by [2. Node loop](2-node-loop.md):
-- `request`: a client's `read`, `write` or `cas`, with its `msg_id`. The client is bound to this node and never resends
+- `request`: a client's message, a `read`, `write` or `cas` unless something is wrong, with its `msg_id`. The client is bound to this node and never resends
 - `proposed`: from the core's output for that request: the index and term of the entry it appended, or none when it doesn't lead
 - `waiting_clients`: the requests this node proposed and hasn't answered, by entry index, each with the entry's term
 
 **Output:** one answer per request, at most: refused at once, or answered when its entry is applied or covered by a snapshot.
 
-With the read index switch on, reads skip this protocol and go to [9. Faster reads](9-faster-reads.md). Writes and `cas` always come here. The switch keeps both read paths, so their latency can be compared (DESIGN, Goals).
+With the read index switch on, a read goes through step 1 only, then to [9. Faster reads](9-faster-reads.md). Writes and `cas` always come here. The switch keeps both read paths, so their latency can be compared (DESIGN, Goals).
 
 **Calls:** none. The map's result comes from [7. Apply to the map](7-apply.md), through the loop.
 
 **Called by:**
-- [2. Node loop](2-node-loop.md), at step 2, right after the core's step for a request (steps 2 and 3), and at step 6, for each applied entry (step 4)
+- [2. Node loop](2-node-loop.md), at step 1, for each client's message (step 1), at step 2, right after the core's step for a request (steps 2 and 3), and at step 6, for each applied entry (step 4)
 - [8. Snapshots](8-snapshots.md), when an installed snapshot covers entries this node was waiting on (step 4)
 
 ## Pseudo code
@@ -20,9 +20,15 @@ With the read index switch on, reads skip this protocol and go to [9. Faster rea
 The [sequence diagram](6-client-request.puml) is the reference. Each numbered step below details the step with the same number in it.
 
 ```text
-function proposal_for(request):
-    // 1. Propose it
-    return Propose(Command(request.type, request.key, request.value, request.from, request.to))
+function command_for(request):
+    // 1. Propose it, if it's a request
+    if request.type is not read, write or cas:
+        reply(request, Error(10, request.type + " is not supported"))
+        return none
+    if request lacks a field its type needs:
+        reply(request, Error(12, "malformed " + request.type))
+        return none
+    return Command(request.type, request.key, request.value, request.from, request.to)
 
 
 function note_or_refuse(request, proposed, core, waiting_clients):
@@ -61,6 +67,8 @@ function answer_clients_covered_by_snapshot(snapshot_last_index, waiting_clients
 
 | Exit | Answer | Definite? |
 |---|---|---|
+| Not a `read`, `write` or `cas` | `10 not-supported` | yes: nothing was proposed |
+| A `read`, `write` or `cas` missing a field | `12 malformed-request` | yes: nothing was proposed |
 | The node doesn't lead | `11 temporarily-unavailable`, naming the leader last heard | yes: nothing was proposed |
 | Its entry applied: `read` of a key that exists | `read_ok`, the value | |
 | Its entry applied: `read` of a missing key | `20 key-does-not-exist` | yes |
@@ -76,3 +84,4 @@ function answer_clients_covered_by_snapshot(snapshot_last_index, waiting_clients
 
 - The paper (§8) refuses at a follower and names the leader, as step 2 does. Its serial numbers against duplicates aren't needed here, they guard against a client that retries with a new leader, and Maelstrom's clients never resend (DESIGN, Client requests).
 - Maelstrom's protocol: "never return a definite error under indefinite conditions". Each definite answer above says why nothing happened, or why the request had no effect.
+- A message of an unknown type gets 10 from `maelstrom-node`'s `done` and from Maelstrom's Python demo node, as in step 1. Maelstrom's Go and Ruby demo nodes stop instead, which would let a client stop a node.

@@ -7,7 +7,7 @@
 - `inputs`: the receiving end of the channel the handler feeds with every message after `init` (1, step 5): the other nodes' Raft messages and the clients' requests
 - `runtime`: `maelstrom-node`'s runtime, to send and reply through
 
-**Output:** none: the loop runs on a thread of its own until the node exits, when Maelstrom ends the test, a save fails, or the runtime stops feeding `inputs`.
+**Output:** none: the loop runs on a thread of its own until `inputs` closes, once stdin has closed ([1. Node startup](1-node-startup.md), step 6), or until the node exits, when Maelstrom kills it at the end of a test or a save fails (step 4).
 
 **Calls:**
 - [6. Client request](6-client-request.md), at steps 1 and 2 for each client request, and at step 6 for each applied entry
@@ -15,7 +15,7 @@
 - [8. Snapshots](8-snapshots.md), at step 7, and at steps 3 and 6 when the core installed a snapshot sent by the leader
 - [9. Faster reads](9-faster-reads.md), at step 1 for a read when the read index switch is on, and at step 6 to answer reads
 
-**Called by:** [1. Node startup](1-node-startup.md), at step 4.
+**Called by:** [1. Node startup](1-node-startup.md), at step 4; step 6 waits for it to end.
 
 ## Pseudo code
 
@@ -38,10 +38,14 @@ function run_node_loop(core, map, disk, inputs, runtime):
             next_tick = next_tick + tick_interval
         else if message comes from another node:
             input = Message(message.src, message.body)
-        else if message is a read and the read index switch is on:
-            input = read_input(message, read_requests)                    // calls 9
         else:
-            input = proposal_for(message)                                 // calls 6
+            command = command_for(message)                                // calls 6
+            if command is none:
+                continue
+            if command is a read and the read index switch is on:
+                input = read_input(message, read_requests)                // calls 9
+            else:
+                input = Propose(command)
 
         // 2. Step the core
         output = core.step(input)

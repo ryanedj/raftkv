@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Facts for raft-review: what changed, then the formatter and the linter.
+# Facts for raft-review: what changed, then the formatter, the linter and the tests.
 # Always exits 0, so a failed check is reported instead of aborting the skill.
 
 cd "$(dirname "$0")/../../.." || { echo "checks.sh: can't find the repo root"; exit 0; }
@@ -20,4 +20,5 @@ else
 fi
 run cargo fmt --check
 run cargo clippy --all-targets
+run cargo test --quiet
 exit 0

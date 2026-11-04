@@ -52,6 +52,7 @@ group while the node runs
   rnote over Node #ffffff
     <latex>\scriptstyle i \in \{\mathtt{tick},\ \mathtt{message}(\mathtt{from}, m),\ \mathtt{propose}(\mathtt{command}),\ \mathtt{read}(\mathtt{id})\}</latex>
     // a read is <latex>\scriptstyle \mathtt{read}</latex> with the read index switch on (9), <latex>\scriptstyle \mathtt{propose}</latex> otherwise
+    // every client's message goes through 6, step 1 first: one that isn't a read, write or cas with all its fields is refused and gives no input
   end rnote
 
   rnote over Node #d1d5ef
