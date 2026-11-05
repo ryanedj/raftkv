@@ -1,3 +1,13 @@
-//! The Raft core: a state machine with no I/O. Built from L2.
+//! The Raft core: a state machine with no I/O.
 
 #![no_std]
+
+extern crate alloc;
+
+mod election;
+mod replication;
+mod step;
+mod types;
+
+pub use step::{Config, Core};
+pub use types::{Entry, Index, Input, Message, NodeId, Output, Payload, Role, Save, Term, Ticks};

@@ -17,6 +17,8 @@ unwrap_used = "warn"
 indexing_slicing = "warn"
 
 [workspace.dependencies]
+raft = { path = "raft" }
+oorandom = "11.1.5"
 maelstrom-node = "0.1.6"
 tokio = { version = "1", features = ["rt", "io-util"] }
 async-trait = "0.1"

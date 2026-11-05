@@ -242,10 +242,17 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "maelstrom-node",
+ "raft",
  "serde",
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "oorandom"
+version = "11.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "parking_lot"
@@ -297,6 +304,10 @@ dependencies = [
 [[package]]
 name = "raft"
 version = "0.1.0"
+dependencies = [
+ "oorandom",
+ "serde",
+]
 
 [[package]]
 name = "redox_syscall"

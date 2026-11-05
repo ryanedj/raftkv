@@ -1,10 +1,27 @@
-// Maelstrom's lin-kv bodies, and a whole exchange through the binary.
+// Maelstrom's lin-kv bodies, Raft's between nodes, and exchanges through the binary.
 
 use maelstrom::protocol::Message;
 use node::wire::{Answer, Command};
 use serde_json::{Value, json};
 
 use crate::common::{RunningNode, client_request};
+
+const CLUSTER: [&str; 3] = ["n0", "n1", "n2"];
+
+fn from_peer(peer: &str, body: Value) -> Value {
+    json!({"src": peer, "dest": "n0", "body": body})
+}
+
+/// The body of the next two messages, the same one to each peer, in either order.
+fn receive_by_both_peers(node: &RunningNode) -> Value {
+    let mut messages = [node.receive(), node.receive()];
+    messages.sort_by_key(ToString::to_string);
+    let [first, second] = messages;
+    let body = first.get("body").cloned().expect("a message has a body");
+    assert_eq!(first, json!({"src": "n0", "dest": "n1", "body": body}));
+    assert_eq!(second, json!({"src": "n0", "dest": "n2", "body": body}));
+    body
+}
 
 fn command_from(body: Value) -> Result<Command, Answer> {
     let request: Message =
@@ -80,6 +97,103 @@ fn answers_have_maelstroms_shape() {
     for (answer, shape) in shapes {
         assert_eq!(serde_json::to_value(&answer).expect("serializes"), shape);
     }
+}
+
+#[test]
+fn raft_messages_have_their_wire_shape() {
+    let shapes = [
+        (
+            raft::Message::RequestVote {
+                term: 2,
+                candidate: "n1".to_string(),
+                last_index: 3,
+                last_term: 1,
+            },
+            json!({"type": "request_vote", "term": 2, "candidate": "n1", "last_index": 3, "last_term": 1}),
+        ),
+        (
+            raft::Message::VoteReply {
+                term: 2,
+                granted: true,
+            },
+            json!({"type": "vote_reply", "term": 2, "granted": true}),
+        ),
+        (
+            raft::Message::AppendEntries {
+                term: 2,
+                leader: "n1".to_string(),
+            },
+            json!({"type": "append_entries", "term": 2, "leader": "n1"}),
+        ),
+        (
+            raft::Message::AppendReply { term: 2 },
+            json!({"type": "append_reply", "term": 2}),
+        ),
+    ];
+    for (message, shape) in shapes {
+        assert_eq!(serde_json::to_value(&message).expect("serializes"), shape);
+        assert_eq!(
+            serde_json::from_value::<raft::Message>(shape).expect("parses"),
+            message
+        );
+    }
+}
+
+#[test]
+fn a_node_of_three_asks_for_votes_then_leads() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+
+    // Its timeout, 2 to 4 s; no in_reply_to, or the runtime would drop it
+    assert_eq!(
+        receive_by_both_peers(&node),
+        json!({"type": "request_vote", "term": 1, "candidate": "n0", "last_index": 0, "last_term": 0})
+    );
+
+    node.send(from_peer(
+        "n1",
+        json!({"type": "vote_reply", "term": 1, "granted": true}),
+    ));
+    assert_eq!(
+        receive_by_both_peers(&node),
+        json!({"type": "append_entries", "term": 1, "leader": "n0"})
+    );
+
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_vote_request_from_a_peer_gets_its_reply() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+
+    node.send(from_peer(
+        "n1",
+        json!({"type": "request_vote", "term": 1, "candidate": "n1", "last_index": 0, "last_term": 0}),
+    ));
+
+    assert_eq!(
+        node.receive(),
+        json!({"src": "n0", "dest": "n1", "body": {"type": "vote_reply", "term": 1, "granted": true}})
+    );
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_heartbeat_from_a_peer_gets_its_reply() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+
+    node.send(from_peer(
+        "n1",
+        json!({"type": "append_entries", "term": 1, "leader": "n1"}),
+    ));
+
+    assert_eq!(
+        node.receive(),
+        json!({"src": "n0", "dest": "n1", "body": {"type": "append_reply", "term": 1}})
+    );
+    let (status, _) = node.stop();
+    assert!(status.success());
 }
 
 #[test]

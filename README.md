@@ -4,7 +4,7 @@ A key-value store replicated with Raft, in Rust, and checked for linearizability
 
 This project was created as a learning exercise and is not intended for production use.
 
-Status: the design is done (last changed 2026-11-03), and the build is at L1. A single-node store without Raft passes `lin-kv` on one node and fails it on two, as it should (two nodes without replication are two separate maps).
+Status: the design is done (last changed 2026-11-04), and the build is at L2. Nodes elect leaders through partitions, in Maelstrom and in a seeded simulation, but clients still reach each node's own map, so `lin-kv` passes on one node only, until replication and commits (L3, L4).
 
 ## How it works
 
@@ -88,7 +88,7 @@ The design, with the reason for each choice and the projects it was compared wit
 
 | Path | What |
 |---|---|
-| `raft/` | the Raft core, `no_std`, with the simulation as its tests (from L2) |
+| `raft/` | the Raft core, `no_std`, with the simulation as its tests |
 | `node/` | the Maelstrom node: its messages, the key-value map, the loop, the disk |
 | `docs/` | design and protocols |
 | `scripts/` | `lin-kv.sh`, the Maelstrom run |
@@ -113,7 +113,7 @@ With the script, from Git Bash or Linux:
 
 ```sh
 bash scripts/lin-kv.sh                                      # the Raft chapter's single-node run
-bash scripts/lin-kv.sh --node-count 3 --nemesis partition   # any options for `maelstrom test`
+bash scripts/lin-kv.sh --node-count 3 --rate 0 --nemesis partition   # any options for `maelstrom test`
 ```
 
 It builds the node, runs `maelstrom test -w lin-kv`, and prints the verdict, the partitions, the node logs and where the run is kept, under `~/.cache/raftkv-maelstrom/store/`. From Git Bash, it runs itself again under WSL. Its exit code is Maelstrom's: 0 valid, 1 invalid, 2 unknown, or 3 when the run couldn't happen (no Java, no Maelstrom, a failed build).
@@ -129,13 +129,13 @@ Maelstrom then writes the run under `store/` in the current folder, which git ig
 
 ## CI
 
-Each push and pull request to `main` runs `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows, and `scripts/lin-kv.sh` with the current step's options, which must give a valid run.
+Each push and pull request to `main` runs `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows, and `scripts/lin-kv.sh` with the last options that can give a verdict (one node until L4), which must give a valid run.
 
 ## Roadmap
 
 - [x] L0: the design, the protocols, the workspace and the review skill
 - [x] L1: a single-node store without Raft, and the Maelstrom skill
-- [ ] L2: leader election, the core's types, and the simulation
+- [x] L2: leader election, the core's types, and the simulation
 - [ ] L3: log replication
 - [ ] L4: committing and answering clients
 - [ ] L5: the on-disk log, and restarts in the simulation

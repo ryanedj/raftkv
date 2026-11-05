@@ -56,5 +56,5 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y graphviz gnuplot
       - name: Maelstrom v0.2.4
         run: curl -sSfL https://github.com/jepsen-io/maelstrom/releases/download/v0.2.4/maelstrom.tar.bz2 | tar -xj -C "$HOME"
-      # The current step's run: L1, a single node
+      # The last run that can give a verdict: one node until L4 (DESIGN, Tests)
       - run: bash scripts/lin-kv.sh

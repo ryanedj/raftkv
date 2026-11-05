@@ -32,6 +32,7 @@ function on_tick_for_election(core, output):
     core.term = core.term + 1
     core.vote = core.me
     core.role = Candidate
+    core.leader = none
     core.votes_received = {core.me}
     core.election_elapsed = 0
     core.election_timeout = core.rng.between(base_election_timeout, 2 * base_election_timeout)
@@ -53,6 +54,7 @@ function adopt_higher_term(core, message_term, output):
         core.term = message_term
         core.vote = none
         core.role = Follower
+        core.leader = none
         output.save = (core.term, core.vote)
         if was_leader:
             refuse_pending_reads(core, output)                       // calls 9
@@ -84,6 +86,10 @@ function on_vote_reply(core, from, reply, output):
     if size(core.votes_received) >= majority(core):
         become_leader(core, output)
 
+    // 6. No majority yet: a candidate that hears a leader of its term or a higher one
+    //    becomes a follower (on_append_entries in 4, adopt_higher_term in 3);
+    //    its timeout runs again: step 1
+
 
 function become_leader(core, output):
     core.role = Leader
@@ -92,16 +98,14 @@ function become_leader(core, output):
         core.next_index[peer] = last_index + 1
         core.match_index[peer] = 0
         core.acked_round[peer] = 0
+        core.ticks_since_send[peer] = heartbeat_interval
     core.round = 0
     append_to_own_log(core, NoOp, output)
     core.noop_index = last_index + 1
     send_entries_to_followers(core, output)                  // calls 4
-
-    // 6. A leader of a term at least its own heard: follower
-    //    (on_append_entries in 4); its timeout again: step 1
 ```
 
-`majority(core)` is half the number of nodes, rounded down, plus one. `last_entry(core)` is the index and term of the last log entry, or of the snapshot when the log after it is empty (8). `base_election_timeout` is E (DESIGN, Time and randomness).
+`majority(core)` is half the number of nodes, rounded down, plus one. `last_entry(core)` is the index and term of the last log entry, or of the snapshot when the log after it is empty (8). `base_election_timeout` is E and `heartbeat_interval` is H (DESIGN, Time and randomness). Setting `ticks_since_send` to H makes the new leader's first heartbeat due at once, whatever it last sent in an earlier term.
 
 ## Compared with
 

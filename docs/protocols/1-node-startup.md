@@ -86,4 +86,5 @@ Step 6 runs when stdin closes. `run` returns once the runtime's own tasks are do
 | A message before step 4 | | dropped |
 | A message once the loop has stopped | | exit, with the reason printed |
 | A line that isn't a JSON message | | exit, with the reason printed |
+| A message from another node that isn't Raft's | | exit, with the reason printed |
 | Stdin closed | | every message handed to the loop answered, then exit |

@@ -1,0 +1,307 @@
+// Whole clusters in one process, with faults drawn from a seed and checks after every step.
+//
+// A failing seed replays with its trace:
+//   RAFT_SIM_SEED=7 cargo test -p raft sweep -- --nocapture
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Arguments;
+
+use oorandom::Rand32;
+use raft::{Config, Core, Input, Message, NodeId, Output, Role, Save, Term};
+
+struct Packet {
+    from: NodeId,
+    to: NodeId,
+    message: Message,
+}
+
+struct Cluster {
+    // Names the run in a failed check
+    label: String,
+    tick: u64,
+    rng: Rand32,
+    trace: Option<Vec<String>>,
+    cores: BTreeMap<NodeId, Core>,
+    // By the tick they arrive
+    arrivals: BTreeMap<u64, Vec<Packet>>,
+
+    // Faults
+    stormy: bool,
+    // Cut off from the rest; empty once healed
+    island: BTreeSet<NodeId>,
+    paused: BTreeSet<NodeId>,
+
+    // What the checks remember
+    saved: BTreeMap<NodeId, Save>,
+    ballots: BTreeMap<(NodeId, Term), NodeId>,
+    elected: BTreeMap<Term, NodeId>,
+}
+
+impl Cluster {
+    fn chance(&mut self, per_thousand: u32) -> bool {
+        self.rng.rand_range(0..1000) < per_thousand
+    }
+
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for last in (1..items.len()).rev() {
+            let other = self.rng.rand_range(0..last as u32 + 1);
+            items.swap(last, other as usize);
+        }
+    }
+
+    fn note(&mut self, line: Arguments) {
+        if let Some(trace) = &mut self.trace {
+            let line = format!("{}: {line}", self.tick);
+            println!("{line}");
+            trace.push(line);
+        }
+    }
+
+    /// One tick of the cluster.
+    fn advance(&mut self) {
+        self.tick += 1;
+        let tick = self.tick;
+
+        // Deliver what arrives now, in a seeded order
+        let mut arriving = self.arrivals.remove(&tick).unwrap_or_default();
+        self.shuffle(&mut arriving);
+        for packet in arriving {
+            if self.paused.contains(&packet.to) {
+                // It waits for the node to resume
+                self.arrivals.entry(tick + 1).or_default().push(packet);
+            } else if self.island.contains(&packet.from) == self.island.contains(&packet.to) {
+                let input = Input::Message {
+                    from: packet.from,
+                    message: packet.message,
+                };
+                self.step(&packet.to, input);
+            }
+        }
+
+        // Tick each node that runs, in a seeded order
+        let mut awake: Vec<NodeId> = self
+            .cores
+            .keys()
+            .filter(|node| !self.paused.contains(*node))
+            .cloned()
+            .collect();
+        self.shuffle(&mut awake);
+        for node in awake {
+            self.step(&node, Input::Tick);
+        }
+    }
+
+    fn step(&mut self, node: &NodeId, input: Input) {
+        let core = self.cores.get_mut(node).expect("a node of the cluster");
+        let output = core.step(input.clone());
+        let (role, term, vote) = (core.role(), core.term(), core.vote().cloned());
+        if input != Input::Tick || output != Output::default() {
+            self.note(format_args!(
+                "{node} {input:?}: {role:?} in term {term}, {output:?}"
+            ));
+        }
+        let label = &self.label;
+
+        // A node's term never falls
+        let saved = self.saved.entry(node.clone()).or_insert(Save {
+            term: 0,
+            vote: None,
+        });
+        assert!(
+            term >= saved.term,
+            "{label}: {node} fell from term {} to {term}",
+            saved.term
+        );
+
+        // Nothing changes that the step didn't ask to save
+        if let Some(save) = &output.save {
+            *saved = save.clone();
+        }
+        assert_eq!(
+            (saved.term, &saved.vote),
+            (term, &vote),
+            "{label}: {node} has a term or vote it didn't save"
+        );
+
+        // One vote per term
+        if let Some(vote) = &vote {
+            let first = self
+                .ballots
+                .entry((node.clone(), term))
+                .or_insert_with(|| vote.clone());
+            assert_eq!(first, vote, "{label}: {node} voted twice in term {term}");
+        }
+
+        // One leader per term, over the whole run
+        if role == Role::Leader {
+            let first = self.elected.entry(term).or_insert_with(|| node.clone());
+            assert_eq!(first, node, "{label}: two leaders in term {term}");
+        }
+
+        for (to, message) in output.send {
+            // One draw: lost, duplicated, delayed long, or on time
+            let fate = if self.stormy {
+                self.rng.rand_range(0..1000)
+            } else {
+                999
+            };
+            let hop = self.rng.rand_range(1..4);
+            let delays = match fate {
+                0..50 => vec![],
+                50..80 => vec![hop, self.rng.rand_range(1..4)],
+                80..110 => vec![self.rng.rand_range(10..50)],
+                _ => vec![hop],
+            };
+            for delay in delays {
+                let arrival = self.tick + u64::from(delay);
+                self.arrivals.entry(arrival).or_default().push(Packet {
+                    from: node.clone(),
+                    to: to.clone(),
+                    message: message.clone(),
+                });
+            }
+        }
+    }
+}
+
+/// Faults for a while, then none until a leader settles.
+fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
+    let mut rng = Rand32::new(seed);
+    let ids: Vec<NodeId> = (0..nodes).map(|node| format!("n{node}")).collect();
+    let cores = ids
+        .iter()
+        .map(|me| {
+            let core = Core::new(Config {
+                me: me.clone(),
+                peers: ids.iter().filter(|peer| *peer != me).cloned().collect(),
+                seed: u64::from(rng.rand_u32()),
+                base_election_timeout: 10,
+                heartbeat_interval: 3,
+                term: 0,
+                vote: None,
+                log: Vec::new(),
+            });
+            (me.clone(), core)
+        })
+        .collect();
+    let mut cluster = Cluster {
+        label: format!("seed {seed} on {nodes} nodes"),
+        tick: 0,
+        rng,
+        trace: traced.then(Vec::new),
+        cores,
+        arrivals: BTreeMap::new(),
+        stormy: true,
+        island: BTreeSet::new(),
+        paused: BTreeSet::new(),
+        saved: BTreeMap::new(),
+        ballots: BTreeMap::new(),
+        elected: BTreeMap::new(),
+    };
+
+    for _ in 0..1000 {
+        // The network splits or heals
+        if cluster.chance(20) {
+            let splits = cluster.chance(500);
+            let island: BTreeSet<NodeId> = ids
+                .iter()
+                .filter(|_| splits && cluster.chance(500))
+                .cloned()
+                .collect();
+            cluster.note(format_args!("island {island:?}"));
+            cluster.island = island;
+        }
+
+        // A paused node resumes, a node pauses, the leader pauses on purpose
+        let mut paused = cluster.paused.clone();
+        paused.retain(|_| !cluster.chance(20));
+        if cluster.chance(10) {
+            let node = cluster.rng.rand_range(0..nodes as u32) as usize;
+            paused.extend(ids.get(node).cloned());
+        }
+        if cluster.chance(10) {
+            let newest_leader = cluster
+                .cores
+                .iter()
+                .filter(|(_, core)| core.role() == Role::Leader)
+                .max_by_key(|(_, core)| core.term())
+                .map(|(leader, _)| leader.clone());
+            paused.extend(newest_leader);
+        }
+        if paused != cluster.paused {
+            cluster.note(format_args!("paused {paused:?}"));
+            cluster.paused = paused;
+        }
+
+        cluster.advance();
+    }
+
+    cluster.note(format_args!("faults stop"));
+    cluster.stormy = false;
+    cluster.island.clear();
+    cluster.paused.clear();
+
+    // One leader, followed by every node, for longer than any election takes
+    let mut previous = BTreeSet::new();
+    let mut steady_ticks = 0;
+    for _ in 0..300 {
+        cluster.advance();
+        // Each node's term and leader
+        let views: BTreeSet<(Term, Option<NodeId>)> = cluster
+            .cores
+            .iter()
+            .map(|(node, core)| {
+                let leader = if core.role() == Role::Leader {
+                    Some(node)
+                } else {
+                    core.leader()
+                };
+                (core.term(), leader.cloned())
+            })
+            .collect();
+        let settled = views.len() == 1 && views.iter().all(|(_, leader)| leader.is_some());
+        steady_ticks = if settled && views == previous {
+            steady_ticks + 1
+        } else {
+            0
+        };
+        previous = views;
+        if steady_ticks == 30 {
+            return cluster;
+        }
+    }
+    panic!("{}: no leader settled once faults stopped", cluster.label);
+}
+
+#[test]
+fn the_sweep_holds_on_3_and_5_nodes() {
+    let replayed = std::env::var("RAFT_SIM_SEED")
+        .ok()
+        .map(|seed| seed.parse::<u64>().expect("RAFT_SIM_SEED is a number"));
+    let seeds = replayed.map_or(0..150, |seed| seed..seed + 1);
+
+    let mut most_elected = 0;
+    for nodes in [3, 5] {
+        for seed in seeds.clone() {
+            let cluster = simulate(seed, nodes, replayed.is_some());
+            most_elected = most_elected.max(cluster.elected.len());
+        }
+    }
+
+    // Several elections, somewhere in the sweep
+    assert!(
+        replayed.is_some() || most_elected >= 5,
+        "at most {most_elected} leaders in a run"
+    );
+}
+
+#[test]
+fn a_seed_replays_the_same_run() {
+    let trace_of = |seed| simulate(seed, 3, true).trace.expect("traced");
+
+    let run = trace_of(11);
+
+    assert!(run.len() > 100, "{} lines", run.len());
+    assert_eq!(run, trace_of(11));
+    assert_ne!(run, trace_of(12));
+}

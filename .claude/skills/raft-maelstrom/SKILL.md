@@ -41,7 +41,7 @@ With `--test-count N` and N above 1, run it N times instead, one call after the 
 
 ## Before judging
 
-Read in `docs/DESIGN.md`: "What it does", "Assumptions", "Client requests", and the build order. Work out the current step from the Status line, and what that step's row expects. At L1 the node has no Raft yet, so one node passes and two nodes must fail, since each holds a map of its own. A failure the step expects is the expected result, not a bug. The answers a node may give are in the exits table of `docs/protocols/6-client-request.md`.
+Read in `docs/DESIGN.md`: "What it does", "Assumptions", "Client requests", and the build order. Work out the current step from the Status line, and what that step's row expects. At L1 the node has no Raft yet, so one node passes and two nodes must fail, since each holds a map of its own. From L2 each node logs its role and term when they change, as in `Leader in term 3`. At L2, a 3-node run uses `--rate 0`, so no client runs and the verdict says little, what counts is that those lines show leaders, at most one per term, and new leaders after partitions. A failure the step expects is the expected result, not a bug. The answers a node may give are in the exits table of `docs/protocols/6-client-request.md`.
 
 ## Report
 

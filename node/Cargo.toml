@@ -7,6 +7,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+raft.workspace = true
 maelstrom-node.workspace = true
 tokio.workspace = true
 async-trait.workspace = true

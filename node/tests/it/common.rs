@@ -45,10 +45,15 @@ impl RunningNode {
         }
     }
 
-    /// Sends "init" as "msg_id" 1 and waits for its "init_ok".
+    /// A cluster of one.
     pub fn start_initialized() -> RunningNode {
+        RunningNode::start_in_cluster(&["n0"])
+    }
+
+    /// Sends "init" as "msg_id" 1 and waits for its "init_ok".
+    pub fn start_in_cluster(node_ids: &[&str]) -> RunningNode {
         let mut node = RunningNode::start();
-        node.send(init(1));
+        node.send(init(1, node_ids));
         let answer = node.receive();
         assert_eq!(answer.pointer("/body/type"), Some(&json!("init_ok")));
         node
@@ -122,11 +127,11 @@ fn exit_within_5s(child: &mut Child) -> ExitStatus {
     }
 }
 
-pub fn init(msg_id: u64) -> Value {
+pub fn init(msg_id: u64, node_ids: &[&str]) -> Value {
     json!({
         "src": "c0",
         "dest": "n0",
-        "body": {"type": "init", "msg_id": msg_id, "node_id": "n0", "node_ids": ["n0"]},
+        "body": {"type": "init", "msg_id": msg_id, "node_id": "n0", "node_ids": node_ids},
     })
 }
 

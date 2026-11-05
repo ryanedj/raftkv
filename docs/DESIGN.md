@@ -1,7 +1,7 @@
 # raftkv
 A key-value store replicated with Raft, checked for linearizability by Maelstrom.
 
-Status: L1 done, last changed 2026-11-03.
+Status: L2 done, last changed 2026-11-04.
 
 ## What it does
 
@@ -58,6 +58,7 @@ Before a protocol is final, I compare it with how the projects below handle the 
 | LevelDB | Google's embedded key-value store | Replacing a small file by renaming a synced temporary file |
 | redixhumayun/raft | A tokio Rust Raft | A mistake to avoid. Its log calls `flush`, which does nothing on a `File`, and never syncs |
 | Maelstrom's Raft chapter | Jepsen's guide to a Raft key-value store on Maelstrom | The build order, and new entries sent in batches |
+| MIT 6.5840's Raft lab | The Raft assignment of MIT's distributed systems course | Heartbeats built with the election, and InstallSnapshot in one message |
 | The Students' Guide to Raft (Gjengset) | The mistakes MIT students make with Figure 2 | Heartbeats checked like any AppendEntries, no truncation of matching entries, the commit's min with the last new entry, the match index taken from the request sent |
 | Jepsen's etcd test | How Jepsen tests a Raft system | Its faults (partition, kill, pause, clock). Kills and pauses go into the simulation, since Maelstrom's release only partitions |
 | Maelstrom's protocol | Its message and error formats | When an error may be definite |
@@ -105,9 +106,14 @@ Before a protocol is final, I compare it with how the projects below handle the 
   - Once faults stop, it checks for exactly one leader and the same state on every node.
   - A sweep of seeds runs in `cargo test` on 3 and 5 nodes, and an environment variable replays one seed with a full trace.
 
+### Heartbeats
+
+- Heartbeats come with the election, as AppendEntries with no entries, as in MIT's Raft lab. *Why:* without them a leader is replaced at every timeout, and the simulation can't check for exactly one leader once faults stop. Rejected: Maelstrom's chapter, which has none until replication and steps leaders down on a timer until then.
+
 ### Messages
 
 - A reply to AppendEntries says what it matches, as etcd's `MsgAppResp` and Raft's own online simulation do. A success carries the index of the last entry the request covered, and the leader keeps the larger of that and its match index. A refusal carries the request's previous index and the follower's last index as a hint, and the leader lowers its next index only if the refusal concerns the current one. *Why:* a late or repeated reply can't move the match index backward or past what the follower holds, and no request needs tracking. Rejected: request ids (Maelstrom's `msg_id`), which need a record of each request in flight, and Figure 2's fields alone (term and success), which a reordered reply makes wrong. The paper doubts a finer hint is needed (§5.3).
+- A message from another node that doesn't parse as Raft's ends the node. *Why:* every node runs one binary and the network doesn't corrupt, so only a bug can send one, and a node follows the protocol or stops. Run on, such a bug looks like a partition. 
 
 ### Client requests
 
@@ -156,7 +162,7 @@ In `docs/protocols/`. Each has a `.puml` sequence diagram, which is the referenc
 - `node/tests/it/` covers Maelstrom's messages, the map (one test per row of [6. Client request](protocols/6-client-request.md)'s exits table that the map decides), the on-disk log (replay, an entry replacing what follows it, a damaged last record dropped), and one test per row of [1. Node startup](protocols/1-node-startup.md)'s exits table.
 - A file that fails on purpose on an append, a sync or a rename checks that the node then exits without sending.
 - Each build step below also has a Maelstrom run, through `scripts/lin-kv.sh`, which exits with Maelstrom's code (0 valid, 1 invalid, 2 unknown, 3 when the run couldn't happen).
-- CI (GitHub Actions), on each push and pull request to `main`: `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows (as tikv/raft-rs tests on several systems), and `scripts/lin-kv.sh` with the current step's options, which must pass.
+- CI (GitHub Actions), on each push and pull request to `main`: `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows (as tikv/raft-rs tests on several systems), and `scripts/lin-kv.sh` with the last options that can give a verdict, which must pass: one node until L4, then the chapter's last run. Before L4 a 3-node run is invalid with clients and says nothing without them, so L2's and L3's are run by hand.
 
 ## Claude skills
 
@@ -177,7 +183,7 @@ In Maelstrom's order, as PLAN.md says. Each step ends with its tests and a Maels
 |---|---|---|
 | L0 | This document and protocols 0 to 9; the Cargo workspace, `.gitignore`, `CLAUDE.md`, `git init` and skill `raft-review`; Maelstrom v0.2.4 under WSL2, with a JDK, Graphviz and Gnuplot | Written |
 | L1 | A single-node store without Raft (protocols 1, 2, 7) on `maelstrom-node`, and skill `raft-maelstrom` | `lin-kv` passes with `--node-count 1` and fails with `--node-count 2`, as the Maelstrom chapter shows |
-| L2 | Election (3), with the core's types, `step`, ticks and the seeded RNG, and the simulation with its election checks | Its tests pass, and in Maelstrom 3 nodes elect leaders through partitions (node logs) |
+| L2 | Election (3) with empty heartbeats (the part of 4 with no entries), the core's types, `step`, ticks and the seeded RNG, and the simulation with its election checks. Clients still reach each node's own map | Its tests pass, and in Maelstrom 3 nodes elect leaders through partitions (node logs), in a run with `--rate 0`, as in the chapter |
 | L3 | Replication (4) | Log Matching holds in the simulation with lost, duplicated and delayed messages |
 | L4 | Commit and answers (5, 6) | Figure 8's test passes, the simulation's checks hold, and the chapter's last run (`--concurrency 4n --rate 30 --time-limit 60 --nemesis partition --nemesis-interval 10 --test-count 10`) passes on 3 and 5 nodes |
 | L5 | The on-disk log, its failing-file tests, and restarts in the simulation | The disk tests pass, and the simulation's crashes and restarts never break a check |

@@ -5,3 +5,7 @@ edition.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+oorandom.workspace = true
+serde = { workspace = true, default-features = false, features = ["alloc"] }
