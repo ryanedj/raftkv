@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Arguments;
 
 use oorandom::Rand32;
-use raft::{Config, Core, Input, Message, NodeId, Output, Role, Save, Term};
+use raft::{NodeId, Role, Save, Term};
+
+use crate::common::{Config, Core, Entry, Input, Message, Output};
 
 struct Packet {
     from: NodeId,
@@ -31,10 +33,15 @@ struct Cluster {
     island: BTreeSet<NodeId>,
     paused: BTreeSet<NodeId>,
 
+    // The last command proposed
+    command: u64,
+
     // What the checks remember
     saved: BTreeMap<NodeId, Save>,
+    saved_logs: BTreeMap<NodeId, Vec<Entry>>,
     ballots: BTreeMap<(NodeId, Term), NodeId>,
     elected: BTreeMap<Term, NodeId>,
+    cut_within_a_term: bool,
 }
 
 impl Cluster {
@@ -138,6 +145,44 @@ impl Cluster {
             assert_eq!(first, node, "{label}: two leaders in term {term}");
         }
 
+        // The log holds what the steps asked to save, an entry replaces all from its index on
+        let saved_log = self.saved_logs.entry(node.clone()).or_default();
+        if let Some(first) = output.entries.first() {
+            let kept = (first.index - 1) as usize;
+
+            // A leader only appends
+            if role == Role::Leader {
+                assert_eq!(kept, saved_log.len(), "{label}: {node} rewrote its log");
+            }
+
+            if let (Some(before), Some(cut)) =
+                (saved_log.get(kept.wrapping_sub(1)), saved_log.get(kept))
+            {
+                self.cut_within_a_term |= before.term == cut.term;
+            }
+            saved_log.truncate(kept);
+        }
+        saved_log.extend(output.entries.iter().cloned());
+        let log = self.cores.get(node).expect("a node of the cluster").log();
+        assert_eq!(saved_log, log, "{label}: {node} has a log it didn't save");
+
+        // Logs that share an entry agree on everything before it
+        if !output.entries.is_empty() {
+            for (other, core) in &self.cores {
+                let shared = log
+                    .iter()
+                    .zip(core.log())
+                    .rposition(|(ours, theirs)| ours.term == theirs.term);
+                if let Some(last) = shared {
+                    assert_eq!(
+                        log.get(..=last),
+                        core.log().get(..=last),
+                        "{label}: {node} and {other} share an entry but differ before it"
+                    );
+                }
+            }
+        }
+
         for (to, message) in output.send {
             // One draw: lost, duplicated, delayed long, or on time
             let fate = if self.stormy {
@@ -194,9 +239,12 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
         stormy: true,
         island: BTreeSet::new(),
         paused: BTreeSet::new(),
+        command: 0,
         saved: BTreeMap::new(),
+        saved_logs: BTreeMap::new(),
         ballots: BTreeMap::new(),
         elected: BTreeMap::new(),
+        cut_within_a_term: false,
     };
 
     for _ in 0..1000 {
@@ -233,6 +281,16 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
             cluster.paused = paused;
         }
 
+        // A client asks a node that runs, only a leader keeps the command
+        let asked = cluster.rng.rand_range(0..nodes as u32) as usize;
+        if let Some(node) = ids
+            .get(asked)
+            .filter(|node| !cluster.paused.contains(*node))
+        {
+            cluster.command += 1;
+            cluster.step(node, Input::Propose(cluster.command));
+        }
+
         cluster.advance();
     }
 
@@ -241,7 +299,7 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
     cluster.island.clear();
     cluster.paused.clear();
 
-    // One leader, followed by every node, for longer than any election takes
+    // One leader, followed by every node, for longer than any election takes, and one log
     let mut previous = BTreeSet::new();
     let mut steady_ticks = 0;
     for _ in 0..300 {
@@ -259,7 +317,11 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
                 (core.term(), leader.cloned())
             })
             .collect();
-        let settled = views.len() == 1 && views.iter().all(|(_, leader)| leader.is_some());
+        let mut logs = cluster.cores.values().map(Core::log);
+        let first_log = logs.next();
+        let settled = views.len() == 1
+            && views.iter().all(|(_, leader)| leader.is_some())
+            && logs.all(|log| Some(log) == first_log);
         steady_ticks = if settled && views == previous {
             steady_ticks + 1
         } else {
@@ -281,17 +343,23 @@ fn the_sweep_holds_on_3_and_5_nodes() {
     let seeds = replayed.map_or(0..150, |seed| seed..seed + 1);
 
     let mut most_elected = 0;
+    let mut cut_within_a_term = false;
     for nodes in [3, 5] {
         for seed in seeds.clone() {
             let cluster = simulate(seed, nodes, replayed.is_some());
             most_elected = most_elected.max(cluster.elected.len());
+            cut_within_a_term |= cluster.cut_within_a_term;
         }
     }
 
-    // Several elections, somewhere in the sweep
+    // Several elections, and a log cut back partway through a term, somewhere in the sweep
     assert!(
         replayed.is_some() || most_elected >= 5,
         "at most {most_elected} leaders in a run"
+    );
+    assert!(
+        replayed.is_some() || cut_within_a_term,
+        "no log was cut back partway through a term"
     );
 }
 

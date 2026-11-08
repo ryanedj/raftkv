@@ -17,22 +17,24 @@ pub enum Role {
     Leader,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry<C> {
     pub index: Index,
     pub term: Term,
-    pub payload: Payload,
+    pub payload: Payload<C>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Payload {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Payload<C> {
     NoOp,
+    Command(C),
 }
 
 /// Between nodes, as a Maelstrom body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum Message {
+pub enum Message<C> {
     RequestVote {
         term: Term,
         candidate: NodeId,
@@ -46,16 +48,34 @@ pub enum Message {
     AppendEntries {
         term: Term,
         leader: NodeId,
+        previous_index: Index,
+        previous_term: Term,
+        entries: Vec<Entry<C>>,
     },
     AppendReply {
         term: Term,
+        outcome: AppendOutcome,
+    },
+}
+
+/// What a follower did with an `AppendEntries`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppendOutcome {
+    Accepted {
+        match_index: Index,
+    },
+    Refused {
+        previous_index: Index,
+        last_index: Index,
     },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Input {
+pub enum Input<C> {
     Tick,
-    Message { from: NodeId, message: Message },
+    Propose(C),
+    Message { from: NodeId, message: Message<C> },
 }
 
 /// The term and vote to save.
@@ -66,9 +86,19 @@ pub struct Save {
 }
 
 /// What a step asks the node to save, then send.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Output {
+#[derive(Debug, PartialEq, Eq)]
+pub struct Output<C> {
     pub save: Option<Save>,
-    pub entries: Vec<Entry>,
-    pub send: Vec<(NodeId, Message)>,
+    pub entries: Vec<Entry<C>>,
+    pub send: Vec<(NodeId, Message<C>)>,
+}
+
+impl<C> Default for Output<C> {
+    fn default() -> Self {
+        Output {
+            save: None,
+            entries: Vec::new(),
+            send: Vec::new(),
+        }
+    }
 }

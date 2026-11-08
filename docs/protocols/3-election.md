@@ -98,14 +98,13 @@ function become_leader(core, output):
         core.next_index[peer] = last_index + 1
         core.match_index[peer] = 0
         core.acked_round[peer] = 0
-        core.ticks_since_send[peer] = heartbeat_interval
     core.round = 0
     append_to_own_log(core, NoOp, output)
     core.noop_index = last_index + 1
     send_entries_to_followers(core, output)                  // calls 4
 ```
 
-`majority(core)` is half the number of nodes, rounded down, plus one. `last_entry(core)` is the index and term of the last log entry, or of the snapshot when the log after it is empty (8). `base_election_timeout` is E and `heartbeat_interval` is H (DESIGN, Time and randomness). Setting `ticks_since_send` to H makes the new leader's first heartbeat due at once, whatever it last sent in an earlier term.
+`majority(core)` is half the number of nodes, rounded down, plus one. `last_entry(core)` is the index and term of the last log entry, or of the snapshot when the log after it is empty (8). `base_election_timeout` is E (DESIGN, Time and randomness). A new leader sends at once, since the no-op gives each follower something to send. `append_to_own_log(core, payload, output)` adds an entry of the current term after the last one, and puts it in the step's `entries`. A proposal goes through it too ([2. Node loop](2-node-loop.md)).
 
 ## Compared with
 

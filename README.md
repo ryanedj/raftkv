@@ -4,7 +4,7 @@ A key-value store replicated with Raft, in Rust, and checked for linearizability
 
 This project was created as a learning exercise and is not intended for production use.
 
-Status: the design is done (last changed 2026-11-04), and the build is at L2. Nodes elect leaders through partitions, in Maelstrom and in a seeded simulation, but clients still reach each node's own map, so `lin-kv` passes on one node only, until replication and commits (L3, L4).
+Status: the design is done (last changed 2026-11-08), and the build is at L3. Leaders copy their logs to their followers through partitions, in Maelstrom and in a seeded simulation, but nothing commits yet and clients still reach each node's own map, so `lin-kv` passes on one node only, until L4.
 
 ## How it works
 
@@ -136,7 +136,7 @@ Each push and pull request to `main` runs `cargo fmt --check` and `cargo clippy`
 - [x] L0: the design, the protocols, the workspace and the review skill
 - [x] L1: a single-node store without Raft, and the Maelstrom skill
 - [x] L2: leader election, the core's types, and the simulation
-- [ ] L3: log replication
+- [x] L3: log replication
 - [ ] L4: committing and answering clients
 - [ ] L5: the on-disk log, and restarts in the simulation
 - [ ] L6: snapshots

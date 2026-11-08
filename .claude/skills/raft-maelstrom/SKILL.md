@@ -20,7 +20,7 @@ Request: $ARGUMENTS
 
 The request gives `maelstrom test` options, or says in words what to run. Turn it into options, keeping any given as they are. With no request, use no options: the script then runs the Raft chapter's single-node test (`--node-count 1 --time-limit 10 --rate 10 --concurrency 2n`). If the request gives no option but `--test-count`, add those four.
 
-Each call runs one test, which takes its `--time-limit` plus about 20 s. If one test would take more than about 8 minutes (`--time-limit` above about 460), don't start it: say so and stop.
+Each call runs one test, which takes its `--time-limit` plus about 12 s, as measured, so allow 20 s. If one test would take more than about 8 minutes (`--time-limit` above about 460), don't start it: say so and stop.
 
 Run this with the Bash tool, with a timeout of 600000 ms, putting the options at the end:
 
@@ -33,7 +33,7 @@ With `--test-count N` and N above 1, run it N times instead, one call after the 
 ## What you are reading
 
 - The script builds the node under WSL, then runs `maelstrom test -w lin-kv` with the options. Maelstrom starts the nodes, sends each one `init`, then its clients send `read`, `write` and `cas` on a few keys, each client bound to one node. `--nemesis partition` cuts the network now and then.
-- lin-kv checks each key on its own: each key's history must be linearizable, as if a single copy applied each operation at one instant between its request and its answer. In the history, each op is an `:invoke`, then `:ok` (it happened), `:fail` (it definitely didn't) or `:info` (unknown: a timeout or an indefinite error). Knossos, the checker, leaves `:fail` ops out, since they can't have changed the state.
+- lin-kv checks each key on its own: each key's history must be linearizable, as if a single copy applied each operation at one instant between its request and its answer. In the history, each op is an `:invoke`, then `:ok` (it happened), `:fail` (it definitely didn't) or `:info` (unknown: a `write` or `cas` that timed out or got an indefinite error; a `read` ends `:fail` either way, since it changes nothing). Knossos, the checker, leaves `:fail` ops out, since they can't have changed the state.
 - Keys: lin-kv gives each key two workers per node, so with `--concurrency 2n` every worker is on the same key. It moves to the next key once 20 distinct processes have used one, and a worker gets a new process only after an `:info`. So a run without timeouts uses only key 0. On each key, one worker per node reads, and the others write and cas values from 0 to 4, so most cas get `22`.
 - The script's exit code is Maelstrom's (0 when every test is valid, 1 at the first invalid test, 2 at the first unknown one), or 3 when the run couldn't happen (no Java, no Maelstrom, a failed build). A non-zero code is a result to explain, not a failure of this skill.
 - The node logs are each node's stderr. maelstrom-node's runtime logs every message it receives and sends (`Received`, `Sent`). The script prints only the other lines, and the first and last lines of each log.
@@ -41,7 +41,7 @@ With `--test-count N` and N above 1, run it N times instead, one call after the 
 
 ## Before judging
 
-Read in `docs/DESIGN.md`: "What it does", "Assumptions", "Client requests", and the build order. Work out the current step from the Status line, and what that step's row expects. At L1 the node has no Raft yet, so one node passes and two nodes must fail, since each holds a map of its own. From L2 each node logs its role and term when they change, as in `Leader in term 3`. At L2, a 3-node run uses `--rate 0`, so no client runs and the verdict says little, what counts is that those lines show leaders, at most one per term, and new leaders after partitions. A failure the step expects is the expected result, not a bug. The answers a node may give are in the exits table of `docs/protocols/6-client-request.md`.
+Read in `docs/DESIGN.md`: "What it does", "Assumptions", "Client requests", and the build order. Work out the current step from the Status line, and what that step's row expects. At L1 the node has no Raft yet, so one node passes and two nodes must fail, since each holds a map of its own. From L2 each node logs its role and term when they change, and from L3 its last index, as in `Leader in term 3, last index 7`. At L2 and L3, a 3-node run uses `--rate 0`, so no client runs and the verdict says little, what counts is that those lines show leaders, at most one per term, and new leaders after partitions. From L3 the last index should also rise on every node, as each leader's no-op reaches the others. A node prints that line only when its role or term changes, so a follower under a steady leader shows its index once, and a low number there doesn't mean replication failed. A failure the step expects is the expected result, not a bug. The answers a node may give are in the exits table of `docs/protocols/6-client-request.md`.
 
 ## Report
 

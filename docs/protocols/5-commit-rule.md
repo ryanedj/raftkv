@@ -32,7 +32,7 @@ function advance_commit_index(core, output):
     release_ready_reads(core, output)                                 // calls 9
 ```
 
-`majority(core)` and `term_at` are those of [3. Election](3-election.md) and [4. Replication](4-replication.md). An entry of an older term is never committed by counting, only with a later entry of the leader's term (paper §5.4.2): this is why a new leader appends a no-op ([3. Election](3-election.md), step 5), so the entries before it commit without waiting for a client.
+`majority(core)` and `term_at` are those of [3. Election](3-election.md) and [4. Replication](4-replication.md). An entry of an older term is never committed by counting, only with a later entry of the leader's term (paper §5.4.2). So a new leader's no-op ([3. Election](3-election.md), step 5) lets the entries before it commit without waiting for a client. The paper gives another reason for the no-op, in §8: a new leader needs it to learn which entries are committed.
 
 ## Compared with
 

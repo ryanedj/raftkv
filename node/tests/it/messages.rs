@@ -2,6 +2,7 @@
 
 use maelstrom::protocol::Message;
 use node::wire::{Answer, Command};
+use raft::{AppendOutcome, Entry, Payload};
 use serde_json::{Value, json};
 
 use crate::common::{RunningNode, client_request};
@@ -101,7 +102,7 @@ fn answers_have_maelstroms_shape() {
 
 #[test]
 fn raft_messages_have_their_wire_shape() {
-    let shapes = [
+    let shapes: [(raft::Message<Command>, Value); 5] = [
         (
             raft::Message::RequestVote {
                 term: 2,
@@ -122,18 +123,51 @@ fn raft_messages_have_their_wire_shape() {
             raft::Message::AppendEntries {
                 term: 2,
                 leader: "n1".to_string(),
+                previous_index: 3,
+                previous_term: 1,
+                entries: vec![
+                    Entry {
+                        index: 4,
+                        term: 2,
+                        payload: Payload::NoOp,
+                    },
+                    Entry {
+                        index: 5,
+                        term: 2,
+                        payload: Payload::Command(Command::Write {
+                            key: json!(1),
+                            value: json!(3),
+                        }),
+                    },
+                ],
             },
-            json!({"type": "append_entries", "term": 2, "leader": "n1"}),
+            json!({"type": "append_entries", "term": 2, "leader": "n1", "previous_index": 3, "previous_term": 1, "entries": [
+                {"index": 4, "term": 2, "payload": "no_op"},
+                {"index": 5, "term": 2, "payload": {"command": {"type": "write", "key": 1, "value": 3}}},
+            ]}),
         ),
         (
-            raft::Message::AppendReply { term: 2 },
-            json!({"type": "append_reply", "term": 2}),
+            raft::Message::AppendReply {
+                term: 2,
+                outcome: AppendOutcome::Accepted { match_index: 5 },
+            },
+            json!({"type": "append_reply", "term": 2, "outcome": {"accepted": {"match_index": 5}}}),
+        ),
+        (
+            raft::Message::AppendReply {
+                term: 2,
+                outcome: AppendOutcome::Refused {
+                    previous_index: 3,
+                    last_index: 1,
+                },
+            },
+            json!({"type": "append_reply", "term": 2, "outcome": {"refused": {"previous_index": 3, "last_index": 1}}}),
         ),
     ];
     for (message, shape) in shapes {
         assert_eq!(serde_json::to_value(&message).expect("serializes"), shape);
         assert_eq!(
-            serde_json::from_value::<raft::Message>(shape).expect("parses"),
+            serde_json::from_value::<raft::Message<Command>>(shape).expect("parses"),
             message
         );
     }
@@ -155,7 +189,9 @@ fn a_node_of_three_asks_for_votes_then_leads() {
     ));
     assert_eq!(
         receive_by_both_peers(&node),
-        json!({"type": "append_entries", "term": 1, "leader": "n0"})
+        json!({"type": "append_entries", "term": 1, "leader": "n0", "previous_index": 0, "previous_term": 0, "entries": [
+            {"index": 1, "term": 1, "payload": "no_op"},
+        ]})
     );
 
     let (status, _) = node.stop();
@@ -185,12 +221,31 @@ fn a_heartbeat_from_a_peer_gets_its_reply() {
 
     node.send(from_peer(
         "n1",
-        json!({"type": "append_entries", "term": 1, "leader": "n1"}),
+        json!({"type": "append_entries", "term": 1, "leader": "n1", "previous_index": 0, "previous_term": 0, "entries": []}),
     ));
 
     assert_eq!(
         node.receive(),
-        json!({"src": "n0", "dest": "n1", "body": {"type": "append_reply", "term": 1}})
+        json!({"src": "n0", "dest": "n1", "body": {"type": "append_reply", "term": 1, "outcome": {"accepted": {"match_index": 0}}}})
+    );
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn an_entry_with_a_command_from_a_peer_is_acknowledged() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+
+    node.send(from_peer(
+        "n1",
+        json!({"type": "append_entries", "term": 1, "leader": "n1", "previous_index": 0, "previous_term": 0, "entries": [
+            {"index": 1, "term": 1, "payload": {"command": {"type": "cas", "key": 1, "from": 3, "to": 4}}},
+        ]}),
+    ));
+
+    assert_eq!(
+        node.receive(),
+        json!({"src": "n0", "dest": "n1", "body": {"type": "append_reply", "term": 1, "outcome": {"accepted": {"match_index": 1}}}})
     );
     let (status, _) = node.stop();
     assert!(status.success());

@@ -1,4 +1,6 @@
 // The core's integration tests, one module per topic.
 
+mod common;
 mod election;
+mod replication;
 mod simulation;

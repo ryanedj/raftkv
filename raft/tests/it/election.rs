@@ -1,46 +1,11 @@
-// Protocol 3, and the heartbeats of protocol 4, step by step.
+// Protocol 3, step by step.
 
-use raft::{Config, Core, Entry, Input, Message, Output, Payload, Role, Save, Term, Ticks};
+use raft::{Role, Term};
 
-const E: Ticks = 10;
-const H: Ticks = 3;
-
-fn config(me: &str, peers: &[&str]) -> Config {
-    Config {
-        me: me.to_string(),
-        peers: peers.iter().map(ToString::to_string).collect(),
-        seed: 1,
-        base_election_timeout: E,
-        heartbeat_interval: H,
-        term: 0,
-        vote: None,
-        log: Vec::new(),
-    }
-}
-
-fn core(peers: &[&str]) -> Core {
-    Core::new(config("n0", peers))
-}
-
-/// Ticks until the first output that does something, and how many it took.
-fn tick_until_output(core: &mut Core) -> (Ticks, Output) {
-    let mut ticks = 0;
-    loop {
-        ticks += 1;
-        let output = core.step(Input::Tick);
-        if output != Output::default() {
-            return (ticks, output);
-        }
-        assert!(ticks <= 2 * E, "no output after {ticks} ticks");
-    }
-}
-
-fn from(node: &str, message: Message) -> Input {
-    Input::Message {
-        from: node.to_string(),
-        message,
-    }
-}
+use crate::common::{
+    Config, Core, E, Input, Message, Output, config, core, entry, from, heartbeat, leader, save,
+    tick_until_output, vote_reply,
+};
 
 fn request_vote(term: Term, candidate: &str, last_index: u64, last_term: Term) -> Message {
     Message::RequestVote {
@@ -51,46 +16,11 @@ fn request_vote(term: Term, candidate: &str, last_index: u64, last_term: Term) -
     }
 }
 
-fn vote_reply(term: Term, granted: bool) -> Message {
-    Message::VoteReply { term, granted }
-}
-
-fn heartbeat(term: Term, leader: &str) -> Message {
-    Message::AppendEntries {
-        term,
-        leader: leader.to_string(),
-    }
-}
-
-fn save(term: Term, vote: Option<&str>) -> Save {
-    Save {
-        term,
-        vote: vote.map(ToString::to_string),
-    }
-}
-
-fn entry(index: u64, term: Term) -> Entry {
-    Entry {
-        index,
-        term,
-        payload: Payload::NoOp,
-    }
-}
-
 fn granted(output: &Output) -> bool {
     match output.send.as_slice() {
         [(_, Message::VoteReply { granted, .. })] => *granted,
         other => panic!("expected one vote reply, got {other:?}"),
     }
-}
-
-/// A leader of term 1 among three nodes.
-fn leader() -> Core {
-    let mut core = core(&["n1", "n2"]);
-    tick_until_output(&mut core);
-    core.step(from("n1", vote_reply(1, true)));
-    assert_eq!(core.role(), Role::Leader);
-    core
 }
 
 // 1. Becoming a candidate
@@ -443,148 +373,4 @@ fn a_new_leader_appends_a_no_op_of_its_term() {
 
     assert_eq!(output.entries, [entry(3, 2)]);
     assert_eq!(core.log(), [entry(1, 1), entry(2, 1), entry(3, 2)]);
-}
-
-#[test]
-fn a_new_leader_sends_its_first_heartbeat_at_once() {
-    let mut core = core(&["n1", "n2"]);
-    tick_until_output(&mut core);
-
-    let output = core.step(from("n1", vote_reply(1, true)));
-
-    assert_eq!(
-        output.send,
-        ["n1", "n2"].map(|peer| (peer.to_string(), heartbeat(1, "n0")))
-    );
-}
-
-#[test]
-fn a_leader_of_an_earlier_term_starts_again_at_once() {
-    let mut core = leader();
-    core.step(Input::Tick);
-    core.step(from("n1", heartbeat(2, "n1")));
-    assert_eq!(core.role(), Role::Follower);
-    tick_until_output(&mut core);
-
-    let output = core.step(from("n1", vote_reply(3, true)));
-
-    assert_eq!(output.send.len(), 2);
-}
-
-// 4, the heartbeats
-
-#[test]
-fn a_leader_sends_a_heartbeat_every_h_ticks() {
-    let mut core = leader();
-
-    for _ in 0..3 {
-        let (ticks, output) = tick_until_output(&mut core);
-        assert_eq!(ticks, H);
-        assert_eq!(
-            output.send,
-            ["n1", "n2"].map(|peer| (peer.to_string(), heartbeat(1, "n0")))
-        );
-    }
-}
-
-#[test]
-fn a_leader_never_times_out() {
-    let mut core = leader();
-
-    for _ in 0..10 * E {
-        core.step(Input::Tick);
-    }
-
-    assert_eq!(core.role(), Role::Leader);
-    assert_eq!(core.term(), 1);
-}
-
-#[test]
-fn a_heartbeat_restarts_the_timer_and_names_the_leader() {
-    let mut core = core(&["n1", "n2"]);
-
-    for _ in 0..10 * E {
-        for _ in 0..E - 1 {
-            assert_eq!(core.step(Input::Tick), Output::default());
-        }
-        core.step(from("n1", heartbeat(1, "n1")));
-    }
-
-    assert_eq!(core.role(), Role::Follower);
-    assert_eq!(core.leader().map(String::as_str), Some("n1"));
-}
-
-#[test]
-fn a_candidate_follows_a_leader_of_its_term() {
-    let mut core = core(&["n1", "n2"]);
-    tick_until_output(&mut core);
-
-    let output = core.step(from("n1", heartbeat(1, "n1")));
-
-    assert_eq!(core.role(), Role::Follower);
-    assert_eq!(
-        core.vote().map(String::as_str),
-        Some("n0"),
-        "its vote stays"
-    );
-    assert_eq!(output.save, None);
-    assert_eq!(
-        output.send,
-        [("n1".to_string(), Message::AppendReply { term: 1 })]
-    );
-}
-
-#[test]
-fn a_heartbeat_of_a_higher_term_saves_it() {
-    let mut core = core(&["n1", "n2"]);
-
-    let output = core.step(from("n1", heartbeat(3, "n1")));
-
-    assert_eq!(output.save, Some(save(3, None)));
-    assert_eq!(core.leader().map(String::as_str), Some("n1"));
-}
-
-#[test]
-fn a_stale_leader_is_told_the_current_term_and_leaves_the_timer_running() {
-    let mut untouched = Core::new(Config {
-        term: 4,
-        ..config("n0", &["n1", "n2"])
-    });
-    let (timeout, _) = tick_until_output(&mut untouched);
-    let mut follower = Core::new(Config {
-        term: 4,
-        ..config("n0", &["n1", "n2"])
-    });
-    for _ in 1..timeout {
-        follower.step(Input::Tick);
-    }
-
-    let output = follower.step(from("n1", heartbeat(3, "n1")));
-
-    assert_eq!(
-        output.send,
-        [("n1".to_string(), Message::AppendReply { term: 4 })]
-    );
-    assert_eq!(follower.leader(), None);
-    assert_ne!(follower.step(Input::Tick), Output::default());
-}
-
-#[test]
-fn a_stale_leader_steps_down_on_the_reply() {
-    let mut core = leader();
-
-    let output = core.step(from("n1", Message::AppendReply { term: 4 }));
-
-    assert_eq!(core.role(), Role::Follower);
-    assert_eq!(output.save, Some(save(4, None)));
-}
-
-#[test]
-fn a_reply_of_its_own_term_changes_nothing() {
-    let mut core = leader();
-
-    let output = core.step(from("n1", Message::AppendReply { term: 1 }));
-
-    assert_eq!(core.role(), Role::Leader);
-    assert_eq!(output, Output::default());
 }

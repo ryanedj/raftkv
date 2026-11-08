@@ -5,10 +5,12 @@ use alloc::vec::Vec;
 
 use oorandom::Rand32;
 
-use crate::types::{Entry, Index, Input, Message, NodeId, Output, Role, Save, Term, Ticks};
+use crate::types::{
+    AppendOutcome, Entry, Index, Input, Message, NodeId, Output, Payload, Role, Save, Term, Ticks,
+};
 
 /// A new core: its place in the cluster, its timing, and what it saved before.
-pub struct Config {
+pub struct Config<C> {
     pub me: NodeId,
     pub peers: Vec<NodeId>,
     pub seed: u64,
@@ -16,10 +18,10 @@ pub struct Config {
     pub heartbeat_interval: Ticks,
     pub term: Term,
     pub vote: Option<NodeId>,
-    pub log: Vec<Entry>,
+    pub log: Vec<Entry<C>>,
 }
 
-pub struct Core {
+pub struct Core<C> {
     pub(crate) me: NodeId,
     pub(crate) peers: Vec<NodeId>,
     pub(crate) base_election_timeout: Ticks,
@@ -29,19 +31,21 @@ pub struct Core {
     // Saved
     pub(crate) term: Term,
     pub(crate) vote: Option<NodeId>,
-    pub(crate) log: Vec<Entry>,
+    pub(crate) log: Vec<Entry<C>>,
 
     pub(crate) role: Role,
     pub(crate) leader: Option<NodeId>,
     pub(crate) election_elapsed: Ticks,
     pub(crate) election_timeout: Ticks,
     pub(crate) votes_received: BTreeSet<NodeId>,
+    pub(crate) next_index: BTreeMap<NodeId, Index>,
+    pub(crate) match_index: BTreeMap<NodeId, Index>,
     pub(crate) ticks_since_send: BTreeMap<NodeId, Ticks>,
 }
 
-impl Core {
+impl<C: Clone> Core<C> {
     #[must_use]
-    pub fn new(config: Config) -> Core {
+    pub fn new(config: Config<C>) -> Core<C> {
         let mut rng = Rand32::new(config.seed);
         let election_timeout =
             rng.rand_range(config.base_election_timeout..2 * config.base_election_timeout);
@@ -59,13 +63,20 @@ impl Core {
             election_elapsed: 0,
             election_timeout,
             votes_received: BTreeSet::new(),
+            next_index: BTreeMap::new(),
+            match_index: BTreeMap::new(),
             ticks_since_send: BTreeMap::new(),
         }
     }
 
-    pub fn step(&mut self, input: Input) -> Output {
+    pub fn step(&mut self, input: Input<C>) -> Output<C> {
         let mut output = Output::default();
         match input {
+            Input::Propose(command) => {
+                if self.role == Role::Leader {
+                    self.append_to_own_log(Payload::Command(command), &mut output);
+                }
+            }
             Input::Tick if self.role == Role::Leader => self.send_entries_to_followers(&mut output),
             Input::Tick => {
                 // 3, step 1. No leader heard and no vote granted for its timeout:
@@ -147,7 +158,13 @@ impl Core {
                     // or a higher one becomes a follower (the AppendEntries arm below,
                     // adopt_higher_term); its timeout runs again: step 1
                 }
-                Message::AppendEntries { term, leader } => {
+                Message::AppendEntries {
+                    term,
+                    leader,
+                    previous_index,
+                    previous_term,
+                    entries,
+                } => {
                     // 4, step 2. A leader of its term, or refuse
                     self.adopt_higher_term(term, &mut output);
                     if term == self.term {
@@ -155,13 +172,64 @@ impl Core {
                         self.election_elapsed = 0;
                         self.leader = Some(leader);
                     }
-                    output
-                        .send
-                        .push((from, Message::AppendReply { term: self.term }));
+
+                    // 4, step 3. Check the entry before the new ones
+                    if term != self.term || self.term_at(previous_index) != Some(previous_term) {
+                        let (last_index, _) = self.last_entry();
+                        output.send.push((
+                            from,
+                            Message::AppendReply {
+                                term: self.term,
+                                outcome: AppendOutcome::Refused {
+                                    previous_index,
+                                    last_index,
+                                },
+                            },
+                        ));
+                        return output;
+                    }
+
+                    // 4, step 4. Keep what matches, replace what conflicts
+                    let match_index = previous_index + entries.len() as Index;
+                    let new_entries: Vec<Entry<C>> = entries
+                        .into_iter()
+                        .skip_while(|entry| self.term_at(entry.index) == Some(entry.term))
+                        .collect();
+                    if let Some(first) = new_entries.first() {
+                        self.log.truncate(position(first.index));
+                        self.log.extend_from_slice(&new_entries);
+                        output.entries = new_entries;
+                    }
+                    output.send.push((
+                        from,
+                        Message::AppendReply {
+                            term: self.term,
+                            outcome: AppendOutcome::Accepted { match_index },
+                        },
+                    ));
                 }
-                Message::AppendReply { term } => {
+                Message::AppendReply { term, outcome } => {
                     // 4, step 5. Take the reply into account
                     self.adopt_higher_term(term, &mut output);
+                    if self.role != Role::Leader || term != self.term {
+                        return output;
+                    }
+                    let next_index = self.next_index.entry(from.clone()).or_insert(1);
+                    match outcome {
+                        AppendOutcome::Accepted { match_index } => {
+                            let matched = self.match_index.entry(from).or_default();
+                            *matched = (*matched).max(match_index);
+                            *next_index = (*next_index).max(*matched + 1);
+                        }
+                        AppendOutcome::Refused {
+                            previous_index,
+                            last_index,
+                        } => {
+                            if previous_index == *next_index - 1 {
+                                *next_index = (*next_index - 1).min(last_index + 1).max(1);
+                            }
+                        }
+                    }
                 }
             },
         }
@@ -190,7 +258,7 @@ impl Core {
     }
 
     #[must_use]
-    pub fn log(&self) -> &[Entry] {
+    pub fn log(&self) -> &[Entry<C>] {
         &self.log
     }
 
@@ -208,8 +276,21 @@ impl Core {
             .map_or((0, 0), |entry| (entry.index, entry.term))
     }
 
+    /// The term of the entry at `index`: 0 before the first, none past the last.
+    pub(crate) fn term_at(&self, index: Index) -> Option<Term> {
+        match index {
+            0 => Some(0),
+            _ => self.log.get(position(index)).map(|entry| entry.term),
+        }
+    }
+
     pub(crate) fn majority(&self) -> usize {
         let nodes = self.peers.len() + 1;
         nodes / 2 + 1
     }
+}
+
+/// Where the entry at `index` sits in the log. Indexes start at 1.
+pub(crate) fn position(index: Index) -> usize {
+    (index - 1) as usize
 }

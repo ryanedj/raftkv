@@ -73,6 +73,21 @@ fn a_message_from_a_peer_that_isnt_rafts_exits_with_stdin_open() {
 }
 
 #[test]
+fn an_entry_with_a_malformed_command_exits_with_stdin_open() {
+    let mut node = RunningNode::start_in_cluster(&["n0", "n1", "n2"]);
+    node.send(json!({"src": "n1", "dest": "n0", "body": {
+        "type": "append_entries", "term": 1, "leader": "n1", "previous_index": 0, "previous_term": 0,
+        "entries": [{"index": 1, "term": 1, "payload": {"command": {"type": "nonsense"}}}],
+    }}));
+    let (status, errors) = node.wait_for_exit();
+    assert_eq!(status.code(), Some(1));
+    assert!(
+        errors.iter().any(|line| line.contains("isn't Raft's")),
+        "got {errors:?}"
+    );
+}
+
+#[test]
 fn closing_stdin_answers_what_was_handed_first() {
     let mut node = RunningNode::start_initialized();
     // One request

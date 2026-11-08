@@ -75,7 +75,7 @@ impl Node for NodeHandler {
             .unwrap_or_else(PoisonError::into_inner);
         if message.get_type() == "init" {
             // 4. Start the core, start the loop
-            let mut core = Core::new(Config {
+            let mut core: Core<Command> = Core::new(Config {
                 me: runtime.node_id().to_string(),
                 peers: runtime.neighbours().cloned().collect(),
                 // std's seed comes from the OS
@@ -139,7 +139,12 @@ impl Node for NodeHandler {
                     let before = (core.role(), core.term());
                     let output = core.step(input);
                     if (core.role(), core.term()) != before {
-                        eprintln!("{:?} in term {}", core.role(), core.term());
+                        eprintln!(
+                            "{:?} in term {}, last index {}",
+                            core.role(),
+                            core.term(),
+                            core.log().last().map_or(0, |entry| entry.index)
+                        );
                     }
 
                     // 2, step 5. Send
