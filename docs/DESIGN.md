@@ -1,7 +1,7 @@
 # raftkv
 A key-value store replicated with Raft, checked for linearizability by Maelstrom.
 
-Status: L3 done, last changed 2026-11-08.
+Status: L4 done, last changed 2026-11-20.
 
 ## What it does
 
@@ -163,7 +163,7 @@ In `docs/protocols/`. Each has a `.puml` sequence diagram, which is the referenc
 - `node/tests/it/` covers Maelstrom's messages, the map (one test per row of [6. Client request](protocols/6-client-request.md)'s exits table that the map decides), the on-disk log (replay, an entry replacing what follows it, a damaged last record dropped), and one test per row of [1. Node startup](protocols/1-node-startup.md)'s exits table.
 - A file that fails on purpose on an append, a sync or a rename checks that the node then exits without sending.
 - Each build step below also has a Maelstrom run, through `scripts/lin-kv.sh`, which exits with Maelstrom's code (0 valid, 1 invalid, 2 unknown, 3 when the run couldn't happen).
-- CI (GitHub Actions), on each push and pull request to `main`: `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows (as tikv/raft-rs tests on several systems), and `scripts/lin-kv.sh` with the last options that can give a verdict, which must pass: one node until L4, then the chapter's last run. Before L4 a 3-node run is invalid with clients and says nothing without them, so L2's and L3's are run by hand.
+- CI (GitHub Actions), on each push and pull request to `main`: `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows (as tikv/raft-rs tests on several systems), and `scripts/lin-kv.sh` with the last options that can give a verdict, which must pass: the chapter's last run on 3 nodes since L4, and one node before it.
 
 ## Claude skills
 

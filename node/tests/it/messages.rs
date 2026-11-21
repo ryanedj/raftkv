@@ -140,8 +140,9 @@ fn raft_messages_have_their_wire_shape() {
                         }),
                     },
                 ],
+                leader_commit: 3,
             },
-            json!({"type": "append_entries", "term": 2, "leader": "n1", "previous_index": 3, "previous_term": 1, "entries": [
+            json!({"type": "append_entries", "term": 2, "leader": "n1", "previous_index": 3, "previous_term": 1, "leader_commit": 3, "entries": [
                 {"index": 4, "term": 2, "payload": "no_op"},
                 {"index": 5, "term": 2, "payload": {"command": {"type": "write", "key": 1, "value": 3}}},
             ]}),
@@ -189,7 +190,7 @@ fn a_node_of_three_asks_for_votes_then_leads() {
     ));
     assert_eq!(
         receive_by_both_peers(&node),
-        json!({"type": "append_entries", "term": 1, "leader": "n0", "previous_index": 0, "previous_term": 0, "entries": [
+        json!({"type": "append_entries", "term": 1, "leader": "n0", "previous_index": 0, "previous_term": 0, "leader_commit": 0, "entries": [
             {"index": 1, "term": 1, "payload": "no_op"},
         ]})
     );
@@ -221,7 +222,7 @@ fn a_heartbeat_from_a_peer_gets_its_reply() {
 
     node.send(from_peer(
         "n1",
-        json!({"type": "append_entries", "term": 1, "leader": "n1", "previous_index": 0, "previous_term": 0, "entries": []}),
+        json!({"type": "append_entries", "term": 1, "leader": "n1", "previous_index": 0, "previous_term": 0, "leader_commit": 0, "entries": []}),
     ));
 
     assert_eq!(
@@ -238,7 +239,7 @@ fn an_entry_with_a_command_from_a_peer_is_acknowledged() {
 
     node.send(from_peer(
         "n1",
-        json!({"type": "append_entries", "term": 1, "leader": "n1", "previous_index": 0, "previous_term": 0, "entries": [
+        json!({"type": "append_entries", "term": 1, "leader": "n1", "previous_index": 0, "previous_term": 0, "leader_commit": 0, "entries": [
             {"index": 1, "term": 1, "payload": {"command": {"type": "cas", "key": 1, "from": 3, "to": 4}}},
         ]}),
     ));
@@ -251,9 +252,185 @@ fn an_entry_with_a_command_from_a_peer_is_acknowledged() {
     assert!(status.success());
 }
 
+fn append_from_n1(term: u64, previous_index: u64, entries: Value, leader_commit: u64) -> Value {
+    from_peer(
+        "n1",
+        json!({"type": "append_entries", "term": term, "leader": "n1", "previous_index": previous_index,
+               "previous_term": if previous_index == 0 { 0 } else { 1 }, "entries": entries,
+               "leader_commit": leader_commit}),
+    )
+}
+
+fn ack_from_n1(term: u64, match_index: u64) -> Value {
+    from_peer(
+        "n1",
+        json!({"type": "append_reply", "term": term, "outcome": {"accepted": {"match_index": match_index}}}),
+    )
+}
+
+#[test]
+fn a_node_that_doesnt_lead_refuses_with_11_naming_the_leader_it_heard() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+
+    let before = node.request(2, json!({"type": "read", "key": 1}));
+    assert_eq!(before["code"], 11);
+    assert!(
+        before["text"]
+            .as_str()
+            .is_some_and(|text| text.ends_with("none"))
+    );
+
+    node.send(append_from_n1(1, 0, json!([]), 0));
+    assert_eq!(node.receive()["body"]["type"], "append_reply");
+    let after = node.request(3, json!({"type": "read", "key": 1}));
+    assert_eq!(after["code"], 11);
+    assert!(
+        after["text"]
+            .as_str()
+            .is_some_and(|text| text.ends_with("n1"))
+    );
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_leader_answers_once_a_peer_acknowledges_the_entry() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    node.elect_among_three();
+
+    node.send(client_request(
+        2,
+        json!({"type": "write", "key": 1, "value": 3}),
+    ));
+    // Each message reaches the loop in a task of its own, so the order of two sent together isn't
+    // fixed
+    node.receive_entry_sent(2, 1);
+    node.send(ack_from_n1(1, 2));
+
+    assert_eq!(node.receive_reply_to(2)["type"], "write_ok");
+    node.send(client_request(3, json!({"type": "read", "key": 1})));
+    node.receive_entry_sent(3, 1);
+    node.send(ack_from_n1(1, 3));
+    let read = node.receive_reply_to(3);
+    assert_eq!(read["type"], "read_ok");
+    assert_eq!(read["value"], 3);
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_leader_whose_entry_was_replaced_answers_11() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    node.elect_among_three();
+    node.send(client_request(
+        2,
+        json!({"type": "write", "key": 1, "value": 3}),
+    ));
+    node.receive_entry_sent(2, 1);
+
+    // n1 leads term 2 and puts its own entry at the index the write was proposed at
+    node.send(append_from_n1(
+        2,
+        1,
+        json!([{"index": 2, "term": 2, "payload": "no_op"}]),
+        2,
+    ));
+
+    let answer = node.receive_reply_to(2);
+    assert_eq!(answer["code"], 11);
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn of_two_clients_waiting_at_one_index_the_one_whose_entry_applies_gets_the_result() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    node.elect_among_three();
+    // Three writes proposed in term 1, at indexes 2 to 4
+    for msg_id in 2..=4 {
+        node.send(client_request(
+            msg_id,
+            json!({"type": "write", "key": 1, "value": msg_id}),
+        ));
+    }
+    node.receive_entry_sent(4, 1);
+
+    // n1 leads term 2 and replaces index 2; the writes keep waiting, as (2, 1), (3, 1) and (4, 1)
+    node.send(append_from_n1(
+        2,
+        1,
+        json!([{"index": 2, "term": 2, "payload": "no_op"}]),
+        1,
+    ));
+    node.receive_until(|message| message["body"]["type"] == "append_reply");
+
+    // Its timeout, 2 to 4 s: it asks for votes in term 3 and n1 grants, its no-op is at index 3
+    node.receive_until(|message| {
+        message["body"]["type"] == "request_vote" && message["body"]["term"] == 3
+    });
+    node.send(from_peer(
+        "n1",
+        json!({"type": "vote_reply", "term": 3, "granted": true}),
+    ));
+    node.receive_entry_sent(3, 3);
+
+    // A write at index 4 of term 3, where (4, 1) also waits
+    node.send(client_request(
+        5,
+        json!({"type": "write", "key": 1, "value": 5}),
+    ));
+    node.receive_entry_sent(4, 3);
+    node.send(ack_from_n1(3, 4));
+
+    let mut answers = std::collections::BTreeMap::new();
+    while answers.len() < 4 {
+        let message = node.receive();
+        if let Some(msg_id) = message["body"]["in_reply_to"].as_u64() {
+            answers.insert(msg_id, message["body"].clone());
+        }
+    }
+    for msg_id in 2..=4 {
+        assert_eq!(answers[&msg_id]["code"], 11, "write {msg_id}");
+    }
+    assert_eq!(answers[&5]["type"], "write_ok");
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_follower_applies_what_the_leader_committed_and_serves_it_once_it_leads() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    node.send(append_from_n1(
+        1,
+        0,
+        json!([{"index": 1, "term": 1, "payload": {"command": {"type": "write", "key": 1, "value": 3}}}]),
+        1,
+    ));
+    assert_eq!(node.receive()["body"]["type"], "append_reply");
+
+    // Its timeout, 2 to 4 s: it asks for votes in term 2, n1 grants, it leads
+    let request = node.receive();
+    assert_eq!(request.pointer("/body/type"), Some(&json!("request_vote")));
+    node.receive();
+    node.send(from_peer(
+        "n1",
+        json!({"type": "vote_reply", "term": 2, "granted": true}),
+    ));
+    node.receive();
+    node.receive();
+    node.send(client_request(2, json!({"type": "read", "key": 1})));
+    node.send(ack_from_n1(2, 3));
+
+    let read = node.receive_reply_to(2);
+    assert_eq!(read["type"], "read_ok");
+    assert_eq!(read["value"], 3);
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
 #[test]
 fn a_whole_exchange_through_the_binary() {
-    let mut node = RunningNode::start_initialized();
+    let mut node = RunningNode::start_leading();
 
     let write = node.request(2, json!({"type": "write", "key": 1, "value": 3}));
     assert_eq!(write["type"], "write_ok");

@@ -2,7 +2,8 @@
 # Builds the node, runs Maelstrom's lin-kv test on it, then prints the verdict, the partitions
 # and the node logs. Options go to "maelstrom test", with none, the Raft chapter's single-node
 # run. From Git Bash, it runs itself again under WSL.
-# Exit code: Maelstrom's (0 valid, 1 invalid, 2 unknown), or 3 when the run couldn't happen.
+# Exit code: Maelstrom's (0 valid, 1 invalid, 2 unknown), or 3 when the run couldn't happen,
+# another run being in progress included.
 
 cd "$(dirname "$0")/.." || { echo "lin-kv.sh: can't find the repo root"; exit 3; }
 
@@ -55,6 +56,9 @@ if [ $# -eq 0 ]; then
 fi
 mkdir -p "$work"
 cd "$work" || { echo "lin-kv.sh: can't enter $work"; exit 3; }
+# One run at a time: two share maelstrom.out and store/latest
+exec 9> lin-kv.lock
+flock -n -E 3 9 || { echo "lin-kv.sh: another run is in progress in $work"; exit 3; }
 store_before="$(readlink -f store/latest 2> /dev/null)"
 
 echo "== maelstrom test -w lin-kv --bin <node> $*"
@@ -77,6 +81,12 @@ echo
 
 echo "== The end of Maelstrom's output: results and verdict"
 tail -n 80 maelstrom.out
+echo
+
+# results.edn only counts them
+echo "== Failed and unknown ops by kind and error (history.txt)"
+breakdown="$(awk -F'\t' '$2 == ":fail" || $2 == ":info" { split($5, error, " "); sub(/^\[/, "", error[1]); print $2, $3, error[1] }' "$store/history.txt" | sort | uniq -c | sort -rn)"
+echo "${breakdown:-(none)}"
 echo
 
 echo "== Partitions and other faults (history.txt)"

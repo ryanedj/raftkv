@@ -24,10 +24,12 @@ impl<C: Clone> Core<C> {
                     previous_index,
                     previous_term,
                     entries: new_entries.to_vec(),
+                    leader_commit: self.commit_index,
                 },
             ));
             *ticks_since_send = 0;
         }
+        self.advance_commit_index(output);
     }
 
     /// Adds an entry of this term to the leader's own log, and asks to save it.

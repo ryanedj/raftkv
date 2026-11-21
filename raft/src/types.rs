@@ -51,6 +51,7 @@ pub enum Message<C> {
         previous_index: Index,
         previous_term: Term,
         entries: Vec<Entry<C>>,
+        leader_commit: Index,
     },
     AppendReply {
         term: Term,
@@ -91,6 +92,10 @@ pub struct Output<C> {
     pub save: Option<Save>,
     pub entries: Vec<Entry<C>>,
     pub send: Vec<(NodeId, Message<C>)>,
+    /// Entries newly committed, in log order.
+    pub committed: Vec<Entry<C>>,
+    /// The index and term of the entry a proposal appended, none when not leading.
+    pub proposed: Option<(Index, Term)>,
 }
 
 impl<C> Default for Output<C> {
@@ -99,6 +104,8 @@ impl<C> Default for Output<C> {
             save: None,
             entries: Vec::new(),
             send: Vec::new(),
+            committed: Vec::new(),
+            proposed: None,
         }
     }
 }

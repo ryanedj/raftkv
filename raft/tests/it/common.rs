@@ -61,12 +61,24 @@ pub fn append(
     previous_term: Term,
     entries: &[Entry],
 ) -> Message {
+    append_committing(term, leader, previous_index, previous_term, entries, 0)
+}
+
+pub fn append_committing(
+    term: Term,
+    leader: &str,
+    previous_index: Index,
+    previous_term: Term,
+    entries: &[Entry],
+    leader_commit: Index,
+) -> Message {
     Message::AppendEntries {
         term,
         leader: leader.to_string(),
         previous_index,
         previous_term,
         entries: entries.to_vec(),
+        leader_commit,
     }
 }
 
@@ -112,6 +124,28 @@ pub fn command(index: Index, term: Term, value: u64) -> Entry {
         term,
         payload: Payload::Command(value),
     }
+}
+
+pub fn log_of(terms: &[Term]) -> Vec<Entry> {
+    (1..).zip(terms).map(|(i, term)| entry(i, *term)).collect()
+}
+
+/// A core of the given term holding these entries.
+pub fn holding(term: Term, terms: &[Term]) -> Core {
+    Core::new(Config {
+        term,
+        log: log_of(terms),
+        ..config("n0", &["n1", "n2"])
+    })
+}
+
+/// A leader of `term - 1`'s log, elected for `term`, none of it acknowledged.
+pub fn leader_of(term: Term, terms: &[Term]) -> Core {
+    let mut core = holding(term - 1, terms);
+    tick_until_output(&mut core);
+    core.step(from("n2", vote_reply(term, true)));
+    assert_eq!(core.role(), raft::Role::Leader);
+    core
 }
 
 /// A leader of term 1 among three nodes.

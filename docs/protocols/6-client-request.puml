@@ -18,7 +18,7 @@ end box
 
 note over C, Core
 given <latex>r</latex> a client's message with its <latex>\mathtt{msg\_id}</latex>; <latex>R</latex> the requests: a read, write or cas with every field its type needs;
-<latex>W</latex> the node's waiting clients, by entry <latex>(i, t)</latex>; <latex>\ell</latex> the leader the core last heard from (<latex>\bot</latex> none).
+<latex>W</latex> the node's waiting clients, by entry index and term <latex>(i, t)</latex>; <latex>\ell</latex> the leader the core last heard from (<latex>\bot</latex> none).
 Each client is bound to this node and never resends
 end note
 
@@ -61,14 +61,14 @@ else
 
     ref over Node, Core : call 2. node loop: saved, sent, replicated (4), committed (5)
 
-    group later: entry <latex>e</latex> at index <latex>i</latex> applied (2, step 6), or covered by an installed snapshot (8)
+    group later: entry <latex>e</latex> at index <latex>i</latex> applied (2, step 6), covered by an installed snapshot (8), or the node's inputs close (2, step 1)
 
       rnote over Node #d1d5ef
         4. answer, then forget it
       end rnote
 
       rnote over Node #ffffff
-        <latex>\scriptstyle a = \begin{cases} \text{the map's result for } r \text{ (7)} & \quad\text{if } e \text{ applied} \wedge e.\mathtt{term} = t \cr 11 & \quad\text{if } e \text{ applied} \wedge e.\mathtt{term} \neq t \text{: } r \text{ can never commit} \cr 13 & \quad\text{if covered by a snapshot: } r \text{ may have been applied} \end{cases}</latex>
+        <latex>\scriptstyle a = \begin{cases} \text{the map's result for } r \text{ (7)} & \quad\text{if } e \text{ applied} \wedge e.\mathtt{term} = t \cr 11 & \quad\text{if } e \text{ applied} \wedge e.\mathtt{term} \neq t \text{: } r \text{ can never commit} \cr 13 & \quad\text{if covered by a snapshot or the inputs close: } r \text{ may have been applied, so the error is indefinite (crash)} \end{cases}</latex>
       end rnote
 
       Node --> C : <latex>a</latex>, in reply to <latex>\mathtt{msg\_id}</latex>

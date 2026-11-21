@@ -1,5 +1,6 @@
 //! Protocols 1 and 2: node startup, and the node loop on a thread of its own.
 
+use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::io::BufRead;
 use std::sync::mpsc::RecvTimeoutError;
@@ -10,11 +11,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use maelstrom::protocol::Message;
 use maelstrom::{Node, Runtime};
-use raft::{Config, Core, Input};
+use raft::{Config, Core, Index, Input, Payload, Term};
 use tokio::io::{AsyncWriteExt, BufReader};
 
 use crate::map::Map;
-use crate::wire::Command;
+use crate::wire::{Answer, Command};
 
 /// Runs the node until stdin closes, or the handler fails.
 pub async fn run() -> maelstrom::Result<()> {
@@ -93,13 +94,37 @@ impl Node for NodeHandler {
                 let mut map = Map::default();
                 let tick_interval = Duration::from_millis(50);
                 let mut next_tick = Instant::now() + tick_interval;
+                // By the index and term of the entry each client's request was proposed as
+                let mut waiting_clients: BTreeMap<(Index, Term), Message> = BTreeMap::new();
+                let answer_client = |request: Message, answer: Answer| {
+                    let replier = runtime.clone();
+                    runtime.spawn(async move {
+                        if let Err(error) = replier.reply(request, answer).await {
+                            eprintln!("reply failed: {error}");
+                        }
+                    });
+                };
 
                 loop {
+                    let mut client = None;
+
                     // 2, step 1. Take the next input, one at a time
                     let input = match receiver
                         .recv_timeout(next_tick.saturating_duration_since(Instant::now()))
                     {
-                        Err(RecvTimeoutError::Disconnected) => return,
+                        Err(RecvTimeoutError::Disconnected) => {
+                            // 6, step 4. The clients still waiting may be applied later
+                            for request in std::mem::take(&mut waiting_clients).into_values() {
+                                answer_client(
+                                    request,
+                                    Answer::Error {
+                                        code: 13,
+                                        text: "the node is stopping; it may be applied".to_string(),
+                                    },
+                                );
+                            }
+                            return;
+                        }
                         Err(RecvTimeoutError::Timeout) => {
                             next_tick += tick_interval;
                             Input::Tick
@@ -119,25 +144,40 @@ impl Node for NodeHandler {
                                 }
                             }
                         }
-                        Ok(request) => {
-                            // Each node's own map, until protocol 6 (L4)
-                            let answer = match Command::from_request(&request) {
-                                Ok(command) => map.apply(command),
-                                Err(refusal) => refusal,
-                            };
-                            let replier = runtime.clone();
-                            runtime.spawn(async move {
-                                if let Err(error) = replier.reply(request, answer).await {
-                                    eprintln!("reply failed: {error}");
-                                }
-                            });
-                            continue;
-                        }
+                        Ok(request) => match Command::from_request(&request) {
+                            Ok(command) => {
+                                client = Some(request);
+                                Input::Propose(command)
+                            }
+                            Err(refusal) => {
+                                answer_client(request, refusal);
+                                continue;
+                            }
+                        },
                     };
 
                     // 2, step 2. Step the core
                     let before = (core.role(), core.term());
                     let output = core.step(input);
+                    if let Some(request) = client {
+                        match output.proposed {
+                            // 6, step 2. Refuse: nothing was proposed
+                            None => answer_client(
+                                request,
+                                Answer::Error {
+                                    code: 11,
+                                    text: format!(
+                                        "not the leader; last heard from: {}",
+                                        core.leader().map_or("none", String::as_str)
+                                    ),
+                                },
+                            ),
+                            // 6, step 3. Note who waits
+                            Some(entry) => {
+                                waiting_clients.insert(entry, request);
+                            }
+                        }
+                    }
                     if (core.role(), core.term()) != before {
                         eprintln!(
                             "{:?} in term {}, last index {}",
@@ -152,6 +192,38 @@ impl Node for NodeHandler {
                         if let Err(error) = runtime.send_async(to, message) {
                             eprintln!("send failed: {error}");
                             std::process::exit(1);
+                        }
+                    }
+
+                    // 2, step 6. Apply, in log order
+                    for entry in output.committed {
+                        // 7. A no-op changes nothing
+                        let mut result = match entry.payload {
+                            Payload::NoOp => None,
+                            Payload::Command(command) => Some(map.apply(command)),
+                        };
+
+                        // 6, step 4. Answer each client waiting at this index, then forget it
+                        let waiting: Vec<(Index, Term)> = waiting_clients
+                            .range((entry.index, Term::MIN)..=(entry.index, Term::MAX))
+                            .map(|(key, _)| *key)
+                            .collect();
+                        for key in waiting {
+                            let Some(request) = waiting_clients.remove(&key) else {
+                                continue;
+                            };
+                            // Only the client whose entry this is takes the result
+                            let applied = if key.1 == entry.term {
+                                result.take()
+                            } else {
+                                None
+                            };
+                            let answer = applied.unwrap_or_else(|| Answer::Error {
+                                code: 11,
+                                text: "another entry took its place; it will never be applied"
+                                    .to_string(),
+                            });
+                            answer_client(request, answer);
                         }
                     }
                 }

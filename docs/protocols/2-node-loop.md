@@ -10,7 +10,7 @@
 **Output:** none: the loop runs on a thread of its own until `inputs` closes, once stdin has closed ([1. Node startup](1-node-startup.md), step 6), or until the node exits, when Maelstrom kills it at the end of a test, a save fails (step 4), or a message from another node or a send can only be a bug (steps 1 and 5).
 
 **Calls:**
-- [6. Client request](6-client-request.md), at steps 1 and 2 for each client request, and at step 6 for each applied entry
+- [6. Client request](6-client-request.md), at steps 1 and 2 for each client request, at step 6 for each applied entry, and at step 1 when `inputs` closes
 - [7. Apply to the map](7-apply.md), at step 6
 - [8. Snapshots](8-snapshots.md), at step 7, and at steps 3 and 6 when the core installed a snapshot sent by the leader
 - [9. Faster reads](9-faster-reads.md), at step 1 for a read when the read index switch is on, and at step 6 to answer reads
@@ -32,6 +32,7 @@ function run_node_loop(core, map, disk, inputs, runtime):
         // 1. Take the next input, one at a time
         message = inputs.recv_timeout(next_tick - now())
         if message is Disconnected:
+            answer_clients_when_inputs_close(waiting_clients)             // calls 6
             return
         if message is Timeout:
             input = Tick

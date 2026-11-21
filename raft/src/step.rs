@@ -33,6 +33,7 @@ pub struct Core<C> {
     pub(crate) vote: Option<NodeId>,
     pub(crate) log: Vec<Entry<C>>,
 
+    pub(crate) commit_index: Index,
     pub(crate) role: Role,
     pub(crate) leader: Option<NodeId>,
     pub(crate) election_elapsed: Ticks,
@@ -58,6 +59,7 @@ impl<C: Clone> Core<C> {
             term: config.term,
             vote: config.vote,
             log: config.log,
+            commit_index: 0,
             role: Role::Follower,
             leader: None,
             election_elapsed: 0,
@@ -75,6 +77,7 @@ impl<C: Clone> Core<C> {
             Input::Propose(command) => {
                 if self.role == Role::Leader {
                     self.append_to_own_log(Payload::Command(command), &mut output);
+                    output.proposed = output.entries.last().map(|entry| (entry.index, entry.term));
                 }
             }
             Input::Tick if self.role == Role::Leader => self.send_entries_to_followers(&mut output),
@@ -164,6 +167,7 @@ impl<C: Clone> Core<C> {
                     previous_index,
                     previous_term,
                     entries,
+                    leader_commit,
                 } => {
                     // 4, step 2. A leader of its term, or refuse
                     self.adopt_higher_term(term, &mut output);
@@ -200,6 +204,15 @@ impl<C: Clone> Core<C> {
                         self.log.extend_from_slice(&new_entries);
                         output.entries = new_entries;
                     }
+                    let new_commit_index = leader_commit.min(match_index);
+                    if new_commit_index > self.commit_index {
+                        output.committed = self
+                            .log
+                            .get(position(self.commit_index + 1)..=position(new_commit_index))
+                            .unwrap_or_default()
+                            .to_vec();
+                        self.commit_index = new_commit_index;
+                    }
                     output.send.push((
                         from,
                         Message::AppendReply {
@@ -220,6 +233,7 @@ impl<C: Clone> Core<C> {
                             let matched = self.match_index.entry(from).or_default();
                             *matched = (*matched).max(match_index);
                             *next_index = (*next_index).max(*matched + 1);
+                            self.advance_commit_index(&mut output);
                         }
                         AppendOutcome::Refused {
                             previous_index,
@@ -255,6 +269,11 @@ impl<C: Clone> Core<C> {
     #[must_use]
     pub fn leader(&self) -> Option<&NodeId> {
         self.leader.as_ref()
+    }
+
+    #[must_use]
+    pub fn commit_index(&self) -> Index {
+        self.commit_index
     }
 
     #[must_use]

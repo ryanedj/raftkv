@@ -31,6 +31,7 @@ fn a_message_before_init_is_dropped() {
     assert_eq!(answer["body"]["type"], "init_ok");
     assert_eq!(answer["body"]["in_reply_to"], 2);
 
+    node.wait_for_leader();
     let read = node.request(3, json!({"type": "read", "key": 1}));
     assert_eq!(read["code"], 20);
     let (status, rest) = node.stop();
@@ -88,9 +89,8 @@ fn an_entry_with_a_malformed_command_exits_with_stdin_open() {
 }
 
 #[test]
-fn closing_stdin_answers_what_was_handed_first() {
+fn closing_stdin_answers_a_request_refused_before_it() {
     let mut node = RunningNode::start_initialized();
-    // One request
     node.send(client_request(
         2,
         json!({"type": "write", "key": 1, "value": 3}),
@@ -99,5 +99,23 @@ fn closing_stdin_answers_what_was_handed_first() {
     assert!(status.success());
     assert_eq!(rest.len(), 1, "one answer, got {rest:?}");
     assert_eq!(rest[0]["body"]["in_reply_to"], 2);
-    assert_eq!(rest[0]["body"]["type"], "write_ok");
+    assert_eq!(rest[0]["body"]["code"], 11);
+}
+
+#[test]
+fn closing_stdin_answers_13_to_a_request_still_waiting_for_its_commit() {
+    let mut node = RunningNode::start_in_cluster(&["n0", "n1", "n2"]);
+    node.elect_among_three();
+    node.send(client_request(
+        2,
+        json!({"type": "write", "key": 1, "value": 3}),
+    ));
+    // Nobody acknowledged it
+    let (status, rest) = node.stop();
+    assert!(status.success());
+    let answer = rest
+        .iter()
+        .find(|line| line["body"]["in_reply_to"] == 2)
+        .expect("an answer to the request");
+    assert_eq!(answer["body"]["code"], 13);
 }

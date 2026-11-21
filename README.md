@@ -4,7 +4,7 @@ A key-value store replicated with Raft, in Rust, and checked for linearizability
 
 This project was created as a learning exercise and is not intended for production use.
 
-Status: the design is done (last changed 2026-11-08), and the build is at L3. Leaders copy their logs to their followers through partitions, in Maelstrom and in a seeded simulation, but nothing commits yet and clients still reach each node's own map, so `lin-kv` passes on one node only, until L4.
+Status: the design is done (last changed 2026-11-20), and the build is at L4. Leaders copy their logs to their followers and commit what a majority holds, and clients' requests go through the log.
 
 ## How it works
 
@@ -129,7 +129,7 @@ Maelstrom then writes the run under `store/` in the current folder, which git ig
 
 ## CI
 
-Each push and pull request to `main` runs `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows, and `scripts/lin-kv.sh` with the last options that can give a verdict (one node until L4), which must give a valid run.
+Each push and pull request to `main` runs `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows, and `scripts/lin-kv.sh` with the chapter's last run on 3 nodes, which must give a valid run.
 
 ## Roadmap
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Arguments;
 
 use oorandom::Rand32;
-use raft::{NodeId, Role, Save, Term};
+use raft::{Index, NodeId, Role, Save, Term};
 
 use crate::common::{Config, Core, Entry, Input, Message, Output};
 
@@ -42,6 +42,10 @@ struct Cluster {
     ballots: BTreeMap<(NodeId, Term), NodeId>,
     elected: BTreeMap<Term, NodeId>,
     cut_within_a_term: bool,
+    // What each node's steps reported committed, and the entry any node committed at each index
+    committed: BTreeMap<NodeId, Vec<Entry>>,
+    chosen: BTreeMap<Index, Entry>,
+    committed_under_faults: bool,
 }
 
 impl Cluster {
@@ -158,7 +162,7 @@ impl Cluster {
             if let (Some(before), Some(cut)) =
                 (saved_log.get(kept.wrapping_sub(1)), saved_log.get(kept))
             {
-                self.cut_within_a_term |= before.term == cut.term;
+                self.cut_within_a_term |= self.stormy && before.term == cut.term;
             }
             saved_log.truncate(kept);
         }
@@ -182,6 +186,54 @@ impl Cluster {
                 }
             }
         }
+
+        // A proposal is placed exactly when the node leads
+        if matches!(input, Input::Propose(_)) {
+            assert_eq!(
+                output.proposed.is_some(),
+                role == Role::Leader,
+                "{label}: {node} placed a proposal, or refused one, wrongly"
+            );
+        }
+
+        // What a node commits continues without a gap, equals what any node committed at that
+        // index, and stays in its log
+        let committed = self.committed.entry(node.clone()).or_default();
+        for entry in &output.committed {
+            assert_eq!(
+                entry.index,
+                committed.len() as Index + 1,
+                "{label}: {node} committed index {} after {}",
+                entry.index,
+                committed.len()
+            );
+            let first = self
+                .chosen
+                .entry(entry.index)
+                .or_insert_with(|| entry.clone());
+            assert_eq!(
+                first, entry,
+                "{label}: {node} committed a different entry at index {}",
+                entry.index
+            );
+            committed.push(entry.clone());
+        }
+        assert_eq!(
+            log.get(..committed.len()),
+            Some(committed.as_slice()),
+            "{label}: {node} changed an entry it committed"
+        );
+        let commit_index = self
+            .cores
+            .get(node)
+            .expect("a node of the cluster")
+            .commit_index();
+        assert_eq!(
+            commit_index,
+            committed.len() as Index,
+            "{label}: {node}'s commit index isn't what it reported committed"
+        );
+        self.committed_under_faults |= self.stormy && !output.committed.is_empty();
 
         for (to, message) in output.send {
             // One draw: lost, duplicated, delayed long, or on time
@@ -245,6 +297,9 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
         ballots: BTreeMap::new(),
         elected: BTreeMap::new(),
         cut_within_a_term: false,
+        committed: BTreeMap::new(),
+        chosen: BTreeMap::new(),
+        committed_under_faults: false,
     };
 
     for _ in 0..1000 {
@@ -302,7 +357,20 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
     // One leader, followed by every node, for longer than any election takes, and one log
     let mut previous = BTreeSet::new();
     let mut steady_ticks = 0;
-    for _ in 0..300 {
+    let mut workload_left = 5;
+    for _ in 0..400 {
+        // A workload goes to the newest leader once there is one, then must commit everywhere
+        let newest_leader = cluster
+            .cores
+            .iter()
+            .filter(|(_, core)| core.role() == Role::Leader)
+            .max_by_key(|(_, core)| core.term())
+            .map(|(leader, _)| leader.clone());
+        if let (Some(leader), true) = (newest_leader, workload_left > 0) {
+            cluster.command += 1;
+            cluster.step(&leader, Input::Propose(cluster.command));
+            workload_left -= 1;
+        }
         cluster.advance();
         // Each node's term and leader
         let views: BTreeSet<(Term, Option<NodeId>)> = cluster
@@ -319,9 +387,15 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
             .collect();
         let mut logs = cluster.cores.values().map(Core::log);
         let first_log = logs.next();
+        let everything_committed = cluster
+            .cores
+            .values()
+            .all(|core| core.commit_index() == core.log().len() as Index);
         let settled = views.len() == 1
             && views.iter().all(|(_, leader)| leader.is_some())
-            && logs.all(|log| Some(log) == first_log);
+            && logs.all(|log| Some(log) == first_log)
+            && everything_committed
+            && workload_left == 0;
         steady_ticks = if settled && views == previous {
             steady_ticks + 1
         } else {
@@ -344,11 +418,13 @@ fn the_sweep_holds_on_3_and_5_nodes() {
 
     let mut most_elected = 0;
     let mut cut_within_a_term = false;
+    let mut committed_under_faults = false;
     for nodes in [3, 5] {
         for seed in seeds.clone() {
             let cluster = simulate(seed, nodes, replayed.is_some());
             most_elected = most_elected.max(cluster.elected.len());
             cut_within_a_term |= cluster.cut_within_a_term;
+            committed_under_faults |= cluster.committed_under_faults;
         }
     }
 
@@ -360,6 +436,10 @@ fn the_sweep_holds_on_3_and_5_nodes() {
     assert!(
         replayed.is_some() || cut_within_a_term,
         "no log was cut back partway through a term"
+    );
+    assert!(
+        replayed.is_some() || committed_under_faults,
+        "nothing was committed while faults ran"
     );
 }
 

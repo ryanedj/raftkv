@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+mod commit;
 mod election;
 mod replication;
 mod step;

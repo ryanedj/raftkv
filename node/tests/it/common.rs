@@ -59,6 +59,81 @@ impl RunningNode {
         node
     }
 
+    /// A cluster of one that has elected itself, after its timeout of 2 to 4 s.
+    pub fn start_leading() -> RunningNode {
+        let node = RunningNode::start_initialized();
+        node.wait_for_leader();
+        node
+    }
+
+    /// Waits for the node's stderr line saying it leads.
+    pub fn wait_for_leader(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let line = self
+                .errors
+                .recv_timeout(left)
+                .expect("the node leads within 10 s");
+            if line.starts_with("Leader in term") {
+                return;
+            }
+        }
+    }
+
+    /// Three nodes, this one n0: it asks both peers for votes, n1 grants, it leads and sends its
+    /// no-op to both.
+    pub fn elect_among_three(&mut self) {
+        for _ in 0..2 {
+            let request = self.receive();
+            assert_eq!(request.pointer("/body/type"), Some(&json!("request_vote")));
+        }
+        self.send(json!({"src": "n1", "dest": "n0", "body": {"type": "vote_reply", "term": 1, "granted": true}}));
+        for _ in 0..2 {
+            let request = self.receive();
+            assert_eq!(
+                request.pointer("/body/type"),
+                Some(&json!("append_entries"))
+            );
+        }
+    }
+
+    /// The next message that matches, skipping the others: an entry nobody acknowledged is sent
+    /// again every tick.
+    pub fn receive_until(&self, matches: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let message = self.receive();
+            if matches(&message) {
+                return message;
+            }
+        }
+    }
+
+    /// The body of the next answer to a client's request.
+    pub fn receive_reply_to(&self, msg_id: u64) -> Value {
+        let message = self
+            .receive_until(|message| message.pointer("/body/in_reply_to") == Some(&json!(msg_id)));
+        message.get("body").cloned().expect("an answer has a body")
+    }
+
+    /// Waits for a request to a peer carrying an entry at this index and term: the node has
+    /// handled every message that put it in its log.
+    pub fn receive_entry_sent(&self, index: u64, term: u64) {
+        self.receive_until(|message| {
+            let carries = |entries: &Vec<Value>| {
+                entries.iter().any(|entry| {
+                    entry.get("index") == Some(&json!(index))
+                        && entry.get("term") == Some(&json!(term))
+                })
+            };
+            message.pointer("/body/type") == Some(&json!("append_entries"))
+                && message
+                    .pointer("/body/entries")
+                    .and_then(Value::as_array)
+                    .is_some_and(carries)
+        });
+    }
+
     pub fn send(&mut self, message: Value) {
         self.send_line(message.to_string());
     }

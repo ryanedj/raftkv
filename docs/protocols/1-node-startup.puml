@@ -99,7 +99,7 @@ else
   end rnote
 
   rnote over R #ffffff
-    close <latex>\scriptstyle I</latex>; wait until the loop has answered every <latex>\scriptstyle m</latex> in <latex>\scriptstyle I</latex> and returned (2), then for the runtime's last sends
+    close <latex>\scriptstyle I</latex>; wait until the loop has handled every <latex>\scriptstyle m</latex> in <latex>\scriptstyle I</latex>, answered 13 (indefinite error, it may be applied) to each client still waiting (6), and returned (2), then for the runtime's last sends
   end rnote
 
   R --> M : the answers, then the node exits

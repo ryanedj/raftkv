@@ -4,7 +4,7 @@
 - `init`: Maelstrom's first message to the node, with `node_id` (this node) and `node_ids` (every node, this one included); the runtime records both before calling the handler
 - `disk`: what this node saved before, possibly nothing (a first start)
 
-**Output:** a running node: its core and map, handed to [2. Node loop](2-node-loop.md) on a thread of its own, and `init_ok` sent by the runtime; or an exit, without `init_ok`. After that, every message handed to the loop, until stdin closes and the loop has answered them all.
+**Output:** a running node: its core and map, handed to [2. Node loop](2-node-loop.md) on a thread of its own, and `init_ok` sent by the runtime; or an exit, without `init_ok`. After that, every message handed to the loop, until stdin closes and the loop has handled them all, answering `13` (crash, an indefinite error, the request may still be applied, see the [error codes](6-client-request.md#error-codes)) to each client still waiting for a commit.
 
 **Calls:** [2. Node loop](2-node-loop.md), at step 4, and waits for it to end at step 6.
 
@@ -20,7 +20,8 @@ function main():
     start a thread: copy each line of stdin to stdin_lines, until one isn't UTF-8
     result = runtime.run(stdin_lines)
 
-    // 6. Stdin closed: the loop answers what it was handed, then stops
+    // 6. Stdin closed: the loop handles what it was handed, answers the clients still waiting
+    //    with 13 (indefinite error, they may be applied), then stops
     if inputs is set:
         close inputs
         stopped = wait for the loop's thread to end
@@ -87,4 +88,4 @@ Step 6 runs when stdin closes. `run` returns once the runtime's own tasks are do
 | A message once the loop has stopped | | exit, with the reason printed |
 | A line that isn't a JSON message | | exit, with the reason printed |
 | A message from another node that isn't Raft's | | exit, with the reason printed |
-| Stdin closed | | every message handed to the loop answered, then exit |
+| Stdin closed | | every message handed to the loop handled, each client still waiting for a commit answered `13 crash`, an indefinite error since it may still be applied ([error codes](6-client-request.md#error-codes)), then exit |

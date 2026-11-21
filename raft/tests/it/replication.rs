@@ -3,34 +3,13 @@
 use raft::{Index, NodeId, Role, Term};
 
 use crate::common::{
-    Config, Core, E, Entry, H, Input, Message, Output, accepted, append, command, config, core,
-    entry, from, heartbeat, leader, refused, save, tick_until_output, vote_reply,
+    Config, Core, E, H, Input, Message, Output, accepted, append, append_committing, command,
+    config, core, entry, from, heartbeat, holding, leader, leader_of, log_of, refused, save,
+    tick_until_output, vote_reply,
 };
 
 fn to_both(message: &Message) -> [(NodeId, Message); 2] {
     ["n1", "n2"].map(|peer| (peer.to_string(), message.clone()))
-}
-
-fn log_of(terms: &[Term]) -> Vec<Entry> {
-    (1..).zip(terms).map(|(i, term)| entry(i, *term)).collect()
-}
-
-/// A core of the given term holding these entries.
-fn holding(term: Term, terms: &[Term]) -> Core {
-    Core::new(Config {
-        term,
-        log: log_of(terms),
-        ..config("n0", &["n1", "n2"])
-    })
-}
-
-/// A leader of `term - 1`'s log, elected for `term`, none of it acknowledged.
-fn leader_of(term: Term, terms: &[Term]) -> Core {
-    let mut core = holding(term - 1, terms);
-    tick_until_output(&mut core);
-    core.step(from("n2", vote_reply(term, true)));
-    assert_eq!(core.role(), Role::Leader);
-    core
 }
 
 /// A leader of term 1 whose followers hold its no-op.
@@ -95,7 +74,10 @@ fn each_follower_gets_what_it_lacks() {
 
     assert_eq!(
         output.send,
-        [("n2".to_string(), append(1, "n0", 0, 0, &[entry(1, 1)]))]
+        [(
+            "n2".to_string(),
+            append_committing(1, "n0", 0, 0, &[entry(1, 1)], 1)
+        )]
     );
 }
 
@@ -109,12 +91,13 @@ fn proposals_between_two_ticks_share_one_message() {
 
     assert_eq!(
         output.send,
-        to_both(&append(
+        to_both(&append_committing(
             1,
             "n0",
             1,
             1,
-            &[command(2, 1, 7), command(3, 1, 8)]
+            &[command(2, 1, 7), command(3, 1, 8)],
+            1
         ))
     );
 }
@@ -126,7 +109,10 @@ fn a_leader_sends_a_heartbeat_every_h_ticks() {
     for _ in 0..3 {
         let (ticks, output) = tick_until_output(&mut core);
         assert_eq!(ticks, H);
-        assert_eq!(output.send, to_both(&append(1, "n0", 1, 1, &[])));
+        assert_eq!(
+            output.send,
+            to_both(&append_committing(1, "n0", 1, 1, &[], 1))
+        );
     }
 }
 
@@ -353,6 +339,48 @@ fn a_conflict_drops_what_follows_it_even_past_the_request() {
     assert_eq!(output.send, [("n1".to_string(), accepted(2, 2))]);
 }
 
+#[test]
+fn a_follower_commits_up_to_the_leaders_commit_index() {
+    let mut core = core(&["n1", "n2"]);
+    let entries = [command(1, 1, 7), command(2, 1, 8), command(3, 1, 9)];
+
+    let output = core.step(from("n1", append_committing(1, "n1", 0, 0, &entries, 2)));
+
+    assert_eq!(output.committed, [command(1, 1, 7), command(2, 1, 8)]);
+    assert_eq!(core.commit_index(), 2);
+}
+
+#[test]
+fn a_follower_commits_no_further_than_the_last_new_entry() {
+    let mut core = holding(1, &[1, 1, 1]);
+
+    let output = core.step(from("n1", append_committing(1, "n1", 1, 1, &[], 3)));
+
+    assert_eq!(output.committed, [entry(1, 1)]);
+    assert_eq!(core.commit_index(), 1);
+}
+
+#[test]
+fn a_late_request_cant_move_the_commit_index_back() {
+    let mut core = holding(1, &[1, 1, 1]);
+    core.step(from("n1", append_committing(1, "n1", 2, 1, &[], 2)));
+
+    let output = core.step(from("n1", append_committing(1, "n1", 1, 1, &[], 1)));
+
+    assert_eq!(output.committed, []);
+    assert_eq!(core.commit_index(), 2);
+}
+
+#[test]
+fn a_refused_request_commits_nothing() {
+    let mut core = holding(1, &[1, 1]);
+
+    let output = core.step(from("n1", append_committing(1, "n1", 5, 1, &[], 2)));
+
+    assert_eq!(output.committed, []);
+    assert_eq!(core.commit_index(), 0);
+}
+
 // 5. Take the reply into account
 
 #[test]
@@ -466,9 +494,9 @@ fn a_reply_of_an_older_term_is_ignored() {
 #[test]
 fn a_reply_changes_nothing_on_a_node_that_no_longer_leads() {
     let mut core = leader();
-    core.step(from("n1", heartbeat(2, "n1")));
+    core.step(from("n1", append(2, "n1", 1, 1, &[entry(2, 2)])));
 
-    let output = core.step(from("n1", accepted(2, 1)));
+    let output = core.step(from("n1", accepted(2, 2)));
 
     assert_eq!(output, Output::default());
 }
@@ -490,7 +518,8 @@ fn an_acknowledgement_sends_nothing_by_itself() {
     let output = core.step(from("n1", accepted(1, 1)));
 
     assert_eq!(core.role(), Role::Leader);
-    assert_eq!(output, Output::default());
+    assert_eq!(output.send, []);
+    assert_eq!(output.entries, []);
 }
 
 // Figure 7: a leader of term 8 and each of its possible followers
