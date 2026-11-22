@@ -1,4 +1,4 @@
-//! What goes into `step` and comes out of it.
+//! What goes into "step" and comes out of it.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -59,7 +59,7 @@ pub enum Message<C> {
     },
 }
 
-/// What a follower did with an `AppendEntries`.
+/// What a follower did with an "AppendEntries".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppendOutcome {
@@ -80,7 +80,7 @@ pub enum Input<C> {
 }
 
 /// The term and vote to save.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Save {
     pub term: Term,
     pub vote: Option<NodeId>,

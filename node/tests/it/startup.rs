@@ -1,10 +1,91 @@
-// Protocol 1's exits, without the disk (L5)
+// Protocol 1's exits
 
 use std::time::Duration;
 
+use node::disk::Disk;
+use node::wire::Command;
+use raft::{Entry, Payload};
 use serde_json::json;
 
-use crate::common::{RunningNode, client_request, init};
+use crate::common::{RunningNode, client_request, fresh_folder, init};
+
+#[test]
+fn saved_state_that_reads_back_whole_is_the_state_of_the_next_start() {
+    let folder = fresh_folder();
+    let mut node = RunningNode::spawn(Some(&folder), &fresh_folder(), None);
+    node.send(init(1, &["n0"]));
+    assert_eq!(node.receive()["body"]["type"], "init_ok");
+    assert!(node.wait_for_leader().starts_with("Leader in term 1"));
+    let written = node.request(2, json!({"type": "write", "key": 1, "value": 3}));
+    assert_eq!(written["type"], "write_ok");
+    let (status, _) = node.stop();
+    assert!(status.success());
+
+    let mut node = RunningNode::spawn(Some(&folder), &fresh_folder(), None);
+    node.send(init(1, &["n0"]));
+    assert_eq!(node.receive()["body"]["type"], "init_ok");
+    // The saved term 1 carries on
+    assert!(node.wait_for_leader().starts_with("Leader in term 2"));
+    let read = node.request(2, json!({"type": "read", "key": 1}));
+    assert_eq!(read["type"], "read_ok");
+    assert_eq!(read["value"], 3);
+}
+
+#[test]
+fn saved_state_that_is_damaged_exits_without_init_ok() {
+    let folder = fresh_folder();
+    let (mut disk, _) = Disk::open(&folder).expect("the log opens");
+    let entries: Vec<Entry<Command>> = (1..=2)
+        .map(|index| Entry {
+            index,
+            term: 1,
+            payload: Payload::NoOp,
+        })
+        .collect();
+    disk.save(None, &entries).expect("saves");
+    drop(disk);
+    let path = folder.join("log");
+    let mut bytes = std::fs::read(&path).expect("the log reads");
+    // Inside the first record's JSON
+    *bytes.get_mut(8).expect("a byte of the log") ^= 0xff;
+    std::fs::write(&path, bytes).expect("the log writes");
+
+    let mut node = RunningNode::spawn(Some(&folder), &fresh_folder(), None);
+    node.send(init(1, &["n0"]));
+    let (status, errors, sent) = node.wait_for_exit_and_sent();
+    assert_eq!(status.code(), Some(1));
+    assert!(
+        errors.iter().any(|line| line.contains("checksum")),
+        "got {errors:?}"
+    );
+    assert!(sent.is_empty(), "sent {sent:?}");
+}
+
+#[test]
+fn without_a_folder_each_start_makes_its_own_and_reloads_nothing() {
+    let working = fresh_folder();
+    let mut nodes = Vec::new();
+    for _ in 0..2 {
+        let mut node = RunningNode::spawn(None, &working, None);
+        node.send(init(1, &["n0"]));
+        assert_eq!(node.receive()["body"]["type"], "init_ok");
+        nodes.push(node);
+    }
+    for node in &nodes {
+        assert!(node.wait_for_leader().starts_with("Leader in term 1"));
+    }
+    let folders = std::fs::read_dir(&working)
+        .expect("the working folder reads")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("raftkv-n0-")
+        })
+        .count();
+    assert_eq!(folders, 2);
+}
 
 #[test]
 fn a_first_start_answers_init_ok() {

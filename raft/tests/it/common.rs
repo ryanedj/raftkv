@@ -139,7 +139,7 @@ pub fn holding(term: Term, terms: &[Term]) -> Core {
     })
 }
 
-/// A leader of `term - 1`'s log, elected for `term`, none of it acknowledged.
+/// A leader of "term - 1"'s log, elected for "term", none of it acknowledged.
 pub fn leader_of(term: Term, terms: &[Term]) -> Core {
     let mut core = holding(term - 1, terms);
     tick_until_output(&mut core);

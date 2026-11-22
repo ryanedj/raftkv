@@ -15,6 +15,7 @@ A Raft key-value store. An experimental learning project, not a product: don't w
 
 ## Where things are
 
-- `docs/DESIGN.md`: every decision, the non-goals and assumptions, the build order. The source of truth.
+- `docs/DESIGN.md`: every decision, the non-goals and assumptions. The source of truth.
+- `docs/TESTING.md`: how it's tested, and the checks only a person can run. `docs/DEVELOPMENT.md`: the build order, the skills, CI.
 - `docs/protocols/`: one protocol per pair of files. The `.puml` sequence diagram is the reference; the `.md` pseudo code details it.
 - `.claude/skills/`: the project's skills, created as the build goes.

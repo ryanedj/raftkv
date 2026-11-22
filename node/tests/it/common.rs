@@ -1,7 +1,9 @@
 // The node's binary, through its stdin, stdout and stderr.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -26,9 +28,35 @@ fn lines_of(output: impl Read + Send + 'static) -> Receiver<String> {
     lines
 }
 
+/// A new empty folder for one test, under Cargo's folder for integration tests' data.
+pub fn fresh_folder() -> PathBuf {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    ));
+    // A process id can come back, and Cargo cleans nothing here
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a folder for the test");
+    folder
+}
+
 impl RunningNode {
-    pub fn start() -> RunningNode {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_node"))
+    /// The node keeps its log in "log_folder" when given, else in a new folder of "working".
+    /// "failpoints" goes to the node's "FAILPOINTS".
+    pub fn spawn(
+        log_folder: Option<&Path>,
+        working: &Path,
+        failpoints: Option<&str>,
+    ) -> RunningNode {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_node"));
+        command.args(log_folder).current_dir(working);
+        match failpoints {
+            Some(failpoints) => command.env("FAILPOINTS", failpoints),
+            None => command.env_remove("FAILPOINTS"),
+        };
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -43,6 +71,11 @@ impl RunningNode {
             lines,
             errors,
         }
+    }
+
+    /// Not yet initialized, with a log folder of its own.
+    pub fn start() -> RunningNode {
+        RunningNode::spawn(Some(&fresh_folder()), &fresh_folder(), None)
     }
 
     /// A cluster of one.
@@ -66,8 +99,8 @@ impl RunningNode {
         node
     }
 
-    /// Waits for the node's stderr line saying it leads.
-    pub fn wait_for_leader(&self) {
+    /// Waits for the node's stderr line saying it leads, and returns it.
+    pub fn wait_for_leader(&self) -> String {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -76,7 +109,7 @@ impl RunningNode {
                 .recv_timeout(left)
                 .expect("the node leads within 10 s");
             if line.starts_with("Leader in term") {
-                return;
+                return line;
             }
         }
     }
@@ -183,6 +216,16 @@ impl RunningNode {
     pub fn wait_for_exit(mut self) -> (ExitStatus, Vec<String>) {
         let status = exit_within_5s(&mut self.child);
         (status, self.errors.iter().collect())
+    }
+
+    /// Like "wait_for_exit", with every line the node wrote to stdout not yet received.
+    pub fn wait_for_exit_and_sent(mut self) -> (ExitStatus, Vec<String>, Vec<String>) {
+        let status = exit_within_5s(&mut self.child);
+        (
+            status,
+            self.errors.iter().collect(),
+            self.lines.iter().collect(),
+        )
     }
 }
 

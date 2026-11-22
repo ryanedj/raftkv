@@ -1,11 +1,13 @@
 # raftkv
 A key-value store replicated with Raft, checked for linearizability by Maelstrom.
 
-Status: L4 done, last changed 2026-11-20.
+Status: L5 done, last changed 2026-11-22.
+
+This document holds the scope and the design decisions, with the reason for each. The steps of each part are in the [protocols](protocols/), how raftkv is tested in [TESTING.md](TESTING.md), and how it is built in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## What it does
 
-Maelstrom starts several copies of a node, connects them through a simulated network, and sends `read`, `write` and `cas` requests to any of them. The nodes elect a leader. The leader appends each request to its log and copies the log to the others. Once a majority holds an entry, every node applies it to its key-value map, in log order, and the leader answers the client.
+Maelstrom starts several copies of a node, connects them through a simulated network, and sends `read`, `write` and `cas` requests to any of them. The nodes elect a leader. The leader appends each request to its log and copies the log to the others. Once a majority holds an entry, it is committed. Each node applies committed entries to its key-value map in log order as it learns they are committed, and the leader answers the client once its own map has applied the entry.
 
 Meanwhile Maelstrom cuts the network into partitions. At the end it checks that the answers are linearizable, as if a single copy of the map had applied each operation at one instant between its request and its answer.
 
@@ -40,7 +42,7 @@ What it must do:
 - A node follows the protocol or stops. A restarted node keeps what it synced to disk and loses the rest.
 - The network loses, delays and reorders messages, and partitions the nodes, as Maelstrom's `net.clj` describes. Maelstrom doesn't say it duplicates messages. The design assumes it may, and the simulation does.
 - A node may pause and resume without knowing time passed, then receive messages from older terms.
-- The disk keeps what fsync confirmed.
+- The disk keeps what fsync confirmed. An append not yet synced may be lost or cut short, but never leaves other bytes before its end. A synced byte never changes, the checksums are there for torn writes. Silent corruption is rare but real, with 0.065% of enterprise and 0.86% of nearline disks developing at least one checksum mismatch in 41 months (Bairavasundaram et al., FAST '08). If a synced byte did change, damage to a record's JSON stops the node, but damage to its length reads as a cut tail and the log is cut there, which can lose committed entries (Alagappan et al., FAST '18, on Truncate). That case is accepted, not handled.
 - Safety never depends on clocks. Timeouts decide when to act, never what is correct, which rules out leases for reads (paper §8).
 
 ## Established practices
@@ -60,6 +62,7 @@ Before a protocol is final, I compare it with how the projects below handle the 
 | Maelstrom's Raft chapter | Jepsen's guide to a Raft key-value store on Maelstrom | The build order, and new entries sent in batches |
 | MIT 6.5840's Raft lab | The Raft assignment of MIT's distributed systems course | Heartbeats built with the election, and InstallSnapshot in one message |
 | The Students' Guide to Raft (Gjengset) | The mistakes MIT students make with Figure 2 | Heartbeats checked like any AppendEntries, no truncation of matching entries, the commit's min with the last new entry, the match index taken from the request sent |
+| tikv's fail-rs, etcd's gofail | Fail points switched on by an environment variable in a special build | Failing-file tests on the real binary, with the hook out of normal builds |
 | Jepsen's etcd test | How Jepsen tests a Raft system | Its faults (partition, kill, pause, clock). Kills and pauses go into the simulation, since Maelstrom's release only partitions |
 | Maelstrom's protocol | Its message and error formats | When an error may be definite |
 | Maelstrom's Rust demo and `maelstrom-node` | The official Rust example and the crate it's built on | The node's Maelstrom layer |
@@ -74,10 +77,10 @@ Before a protocol is final, I compare it with how the projects below handle the 
 
 ### The Raft core
 
-- The core is a pure state machine, as in etcd's raft, tikv/raft-rs and miniraft. It never touches sockets, clocks or disk. *Why:* every scenario (Figure 8, split votes, partitions, restarts) runs as a seeded test in `cargo test` and fails the same way each time, and handling one input at a time is the Antithesis post's first assumption. 
+- The core is a pure state machine, as in etcd's raft, tikv/raft-rs and miniraft. It has no I/O or clock access. *Why:* every scenario (Figure 8, split votes, partitions, restarts) runs as a seeded test in `cargo test` and fails the same way each time, and handling one input at a time is the Antithesis post's first assumption. 
 - `step(input)` takes a tick, a message or a client command and returns an output, like the 3-tuple in etcd's README. The output lists what to save (term, vote, new entries), what to send, the newly committed entries, the entry a proposal appended, and any snapshot installed from the leader. The node saves and syncs, then sends, then applies and answers. *Why:* nothing stays pending in the core between calls, so the simulation can check each output, and the map stays outside the core, as in etcd and tikv. Rejected: tikv's `ready()` and `advance()`, where the work stays pending in the core between the two calls, and a core that holds the map (miniraft, eatonphil), which hides the order of saving and sending.
 - A node whose save fails stops at once, since the core assumes every save worked. The leader also saves before sending. tikv lets it send first for speed, which this project doesn't need.
-- A log entry holds its command as a type parameter of the core (`Core<C>`), the node's `Command` under Maelstrom and a number in the simulation, as in miniraft and openraft. The core only asks that it can be cloned. *Why:* the messages and the log stay plain JSON, the node applies an entry with no second parse, a malformed command fails where a peer's message is parsed, which already ends the node, and the compiler refuses core code that reads a command, as `no_std` refuses I/O. The cost is `<C>` on the core's types. Rejected: opaque bytes, as in etcd, tikv and HashiCorp, whose bytes sit in a format that has a bytes type. JSON has none, so `serde_json` writes one number per byte, 121 characters for a `write` of 34. Also rejected: the command's JSON as text, which adds escaped quotes and two conversions in the node, each with an exit only a bug can reach.
+- A log entry holds its command as a type parameter of the core (`Core<C>`), the node's `Command` under Maelstrom and a number in the simulation, as in miniraft and openraft. The core only asks that it can be cloned. *Why:* the messages and the log stay plain JSON, the node applies an entry with no second parse, a malformed command fails where a peer's message is parsed, which already ends the node, and the compiler refuses core code that reads a command. The `no_std` boundary removes the standard library from the core; the core is also deliberately designed without I/O. The cost is `<C>` on the core's types. Rejected: opaque bytes, as in etcd, tikv and HashiCorp, whose bytes sit in a format that has a bytes type. JSON has none, so `serde_json` writes one number per byte, 121 characters for a `write` of 34. Also rejected: the command's JSON as text, which adds escaped quotes and two conversions in the node, each with an exit only a bug can reach.
 
 ### Time and randomness
 
@@ -91,21 +94,9 @@ Before a protocol is final, I compare it with how the projects below handle the 
 - The crate sends `init_ok` after the handler returns, and none if it fails with an error that isn't an RPC error, so the node loads its saved state in the `init` handler ([1. Node startup](protocols/1-node-startup.md)). It also drops any message carrying `in_reply_to` that none of its own calls waits for, so Raft's messages are sent with `send`. Only answers to clients use `reply`.
 - *Why:* reading and answering Maelstrom's messages comes ready-made, from the official demo. The cost is tokio, futures and async-trait in `node`, and the channel.
 
-### Maelstrom
+### Testing
 
-- Maelstrom v0.2.4, the latest release on 2026-11-06, which only partitions the network. Only the simulation crashes, restarts and pauses nodes. A Maelstrom kill wouldn't lose unsynced writes anyway (Jepsen's etcd test needs `--lazyfs` for that).
-- Maelstrom is kept next to the simulation. The reference implementations don't use it. Those read here (miniraft, eatonphil, redixhumayun) test in-process, and none checks a client history for linearizability; Jepsen does that for etcd the database. *Why:* this project is a store with clients, and their bugs (a stale read, a definite error for a request that then commits) can leave every Raft invariant intact. Maelstrom also runs the real program and draws the latency graphs the read comparison needs.
-
-### The simulation
-
-- Written by hand, like miniraft's, as a cluster of cores in one process, with faults drawn from a seed and checks after every step. *Why:* it models this project's faults (restarts that keep only synced state, pauses, duplicates) with no dependency. 
-- Faults and checks follow miniraft's, plus crashes, snapshots and a read check.
-  - Each message may be lost, duplicated or delayed long. Each tick, the network may split or heal, a node may pause or resume (sometimes the leader on purpose), and a node may crash and restart from what it saved.
-  - Faults run for a while, then stop until a leader settles, then a workload must commit on every node. Leaders also get unique commands during the faults, so logs differ partway through a term.
-  - After every step it checks that there's at most one leader per term, a committed entry never changes, no two nodes apply different entries at one index, logs that share an entry agree on everything before it, a leader only appends, a node's log holds what its steps asked to save, a node's term and vote survive restarts, and a read returns the last write committed before it began, or a later one.
-  - Across a sweep, it checks that commits under faults, several elections, a log cut back partway through a term, a snapshot install and a restart each happened at least once.
-  - Once faults stop, it checks for exactly one leader and the same state on every node.
-  - A sweep of seeds runs in `cargo test` on 3 and 5 nodes, and an environment variable replays one seed with a full trace.
+- A seeded simulation of whole clusters runs in `cargo test` and checks Raft's safety properties after every step. Maelstrom v0.2.4 (which only partitions the network) runs the real binary and checks the clients' history for linearizability. *Why both:* the simulation models this project's faults (restarts that keep only synced state, pauses, duplicates), and Maelstrom catches bugs of a store with clients (a stale read, a definite error for a request that then commits) that can leave every Raft invariant intact. Every exit in the protocols' tables has a test, and a file that fails on purpose checks that no node sends before what it depends on is synced. The details, and the checks are in [TESTING.md](TESTING.md).
 
 ### Heartbeats
 
@@ -122,9 +113,11 @@ Before a protocol is final, I compare it with how the projects below handle the 
 
 ### On-disk format
 
-- One append-only log of checksummed records, like etcd's write-ahead log. Each step appends a term-and-vote record if they changed, then its new entries, and syncs once. At startup the log is replayed. The last term-and-vote record wins, an entry replaces every entry from its index on, and a damaged last record is dropped, since it was never fully synced and nothing that depended on it was sent. The snapshot is a separate file, written to a temporary file, synced, renamed over the old one, and its folder synced. After a snapshot the log starts again in a new file. *Why:* one append and one sync per step, term and vote always written together (the Antithesis post's third assumption), and conflicts handled by appending. Rejected: a state file replaced on each change plus a log cut in place, which can take two syncs, a rename and a folder sync in one step; an embedded database (redb), which would hide the fsync lesson; eatonphil's page overwritten in place, where a torn write loses term and vote together.
-- A record is its length, its checksum and its JSON (`serde_json`). *Why:* `serde_json` is already needed for Maelstrom, keys and values stay the JSON they came as, and the log can be read in a text viewer.
-- The checksum is CRC-32, with `crc32fast`, the most used CRC crate on crates.io on 2026-11-08. etcd uses CRC-32C, which only matters for reading etcd's own files. 
+- One append-only log of checksummed records, like etcd's write-ahead log. Each step appends a term-and-vote record if they changed, then its new entries, and syncs once. At startup the log is replayed. The last term-and-vote record wins, an entry replaces every entry from its index on, and a damaged last record is dropped, since it was never fully synced and nothing that depended on it was sent. A length running past the end of the file reads as a cut record wherever it sits, as in etcd's decoder. The snapshot is a separate file, written to a temporary file, synced, renamed over the old one, and its folder synced. After a snapshot the log starts again in a new file. *Why:* one append and one sync per step, term and vote always written together (the Antithesis post's third assumption), and conflicts handled by appending. Rejected: a state file replaced on each change plus a log cut in place, which can take two syncs, a rename and a folder sync in one step; an embedded database (redb), which would hide the fsync lesson; eatonphil's page overwritten in place, where a torn write loses term and vote together.
+- The log lives in a folder given as the node's first argument.
+- A sync is `sync_data`. On Windows, std's `sync_data` is the same call as `sync_all` (`FlushFileBuffers`). A new log's folder and its parent are synced too (fsync(2)). A dropped last record is cut off the file before anything is appended.
+- A record is its length and its checksum, both little-endian `u32`, then its JSON (`serde_json`). *Why:* `serde_json` is already needed for Maelstrom, keys and values stay the JSON they came as, and the log can be read in a text viewer.
+- The checksum is CRC-32, with `crc32fast`, the most used CRC crate on crates.io.
 
 ### Snapshots
 
@@ -136,8 +129,9 @@ Before a protocol is final, I compare it with how the projects below handle the 
 
 ### Cargo workspace
 
-- Two crates: a core library and a binary. `raft` holds the core, with the simulation as its integration tests, and depends on `oorandom` and `serde`. `node` is the Maelstrom binary, a thin `main.rs` over a library (wire format, map, on-disk log, loop), and depends on `raft`, `maelstrom-node`, `tokio`, `async-trait`, `serde`, `serde_json` and `crc32fast`. *Why:* the node's dependencies stay out of the core. 
-- `raft` is `#![no_std]`, using the `alloc` crate. *Why:* the compiler then refuses files, sockets, clocks and threads in the core, and std's `HashMap` too, whose random seed changes iteration order between runs and would break replays (`BTreeMap` keeps a fixed order), unless the crate writes `extern crate std`, which a review would see. `oorandom` is already `no_std`, and `serde` works with `alloc` instead of `std`. Its tests may still use std. Any dependency added to `raft` must support `no_std`.
+- Two crates: a core library and a binary. `raft` holds the core, with the simulation as its integration tests, and depends on `oorandom` and `serde`. `node` is the Maelstrom binary, a thin `main.rs` over a library (wire format, map, on-disk log, loop), and depends on `raft`, `maelstrom-node`, `tokio`, `async-trait`, `serde`, `serde_json`, `crc32fast` and `fail`. *Why:* the node's dependencies stay out of the core. 
+- `node` has a `failpoints` feature, which turns on tikv's `fail` crate's fail points in the disk code (`disk-append`, `disk-sync`, and `disk-rename` at L6). Without it they compile to nothing. A test sets one with the `FAILPOINTS` variable on the real binary, as the docs of fail-rs and gofail show on a running binary. *Why:* the test must see the process exit with nothing sent, so the failure has to be switched on inside it. 
+- `raft` is `#![no_std]`, using the `alloc` crate. *Why:* the core does not import the standard library, and its API and dependencies are deliberately kept free of file, socket, clock and thread access. `no_std` alone is not a universal I/O barrier: code could explicitly bring `std` back with `extern crate std`, which a review would catch. It also excludes std's `HashMap`, whose random seed changes iteration order between runs and would break replays (`BTreeMap` keeps a fixed order). `oorandom` is already `no_std`, and `serde` works with `alloc` instead of `std`. Its tests may still use std. Any dependency added to `raft` must support `no_std`.
 - Lints, set once in the root `Cargo.toml` (`unsafe_code = "forbid"`, clippy's `unwrap_used` and `indexing_slicing`).
 
 ## Protocols
@@ -155,50 +149,16 @@ In `docs/protocols/`. Each has a `.puml` sequence diagram, which is the referenc
 - 8. Snapshots: [diagram](protocols/8-snapshots.puml), [pseudo code](protocols/8-snapshots.md). Every node snapshots its own map, as in the paper (§7) and MIT's lab
 - 9. Faster reads: [diagram](protocols/9-faster-reads.puml), [pseudo code](protocols/9-faster-reads.md). The confirming round goes out on the tick and serves every read of that tick. A switch keeps reads through the log (6) so the two can be measured
 
-## Tests
+## Development
 
-- Integration tests, one test binary per crate (`tests/it/main.rs`), one module per topic.
-- Unit tests (`#[cfg(test)] mod tests` in a source file) only for what the public API can't reach, such as a node loop that has stopped.
-- `raft/tests/it/` covers election (3), replication (4), commit with Figure 8 replayed step by step (5), snapshots with Figure 13's rules 6 and 7 (8), faster reads (9), and the simulation. Known scenarios are written step by step, and the simulation covers the rest.
-- `node/tests/it/` covers Maelstrom's messages, the map (one test per row of [6. Client request](protocols/6-client-request.md)'s exits table that the map decides), the on-disk log (replay, an entry replacing what follows it, a damaged last record dropped), and one test per row of [1. Node startup](protocols/1-node-startup.md)'s exits table.
-- A file that fails on purpose on an append, a sync or a rename checks that the node then exits without sending.
-- Each build step below also has a Maelstrom run, through `scripts/lin-kv.sh`, which exits with Maelstrom's code (0 valid, 1 invalid, 2 unknown, 3 when the run couldn't happen).
-- CI (GitHub Actions), on each push and pull request to `main`: `cargo fmt --check` and `cargo clippy` with warnings as errors on Ubuntu, `cargo test` on Ubuntu and Windows (as tikv/raft-rs tests on several systems), and `scripts/lin-kv.sh` with the last options that can give a verdict, which must pass: the chapter's last run on 3 nodes since L4, and one node before it.
-
-## Claude skills
-
-Each is made at the step where its task first appears, with 3 prompts that should trigger it and 2 that shouldn't, checked by hand, as in Tally.
-
-| Skill | From | Purpose | Step |
-|---|---|---|---|
-| `raft-review` | A copy of Tally's `tally-review`, with its `checks.sh` plus `cargo test`, and a check of claims | Review a finished step against this document and the protocols, and check its claims against their saved sources; report problems with a suggested fix, editing no file | L0 |
-| `raft-maelstrom` | The counterpart of Tally's `tally-demo` | Run a `lin-kv` test from a bundled script under WSL, then explain the result, the partitions and the node logs against this document | L1 |
-| `raft-seed` (optional) | New | Replay a failing simulation seed with its trace and explain it step by step against the protocols | L2 |
-
-## Build order
-
-In Maelstrom's order, as PLAN.md says. Each step ends with its tests and a Maelstrom run. Code starts once the design is done and checked for anything copied from its sources.
-
-
-| Step | What | Done when |
-|---|---|---|
-| L0 | This document and protocols 0 to 9; the Cargo workspace, `.gitignore`, `CLAUDE.md`, `git init` and skill `raft-review`; Maelstrom v0.2.4 under WSL2, with a JDK, Graphviz and Gnuplot | Written |
-| L1 | A single-node store without Raft (protocols 1, 2, 7) on `maelstrom-node`, and skill `raft-maelstrom` | `lin-kv` passes with `--node-count 1` and fails with `--node-count 2`, as the Maelstrom chapter shows |
-| L2 | Election (3) with empty heartbeats (the part of 4 with no entries), the core's types, `step`, ticks and the seeded RNG, and the simulation with its election checks. Clients still reach each node's own map | Its tests pass, and in Maelstrom 3 nodes elect leaders through partitions (node logs), in a run with `--rate 0`, as in the chapter |
-| L3 | Replication (4), without the commit index, which comes with 5, and `Propose` in the core, called only by the simulation. Clients still reach each node's own map | Log Matching holds in the simulation with lost, duplicated and delayed messages |
-| L4 | Commit and answers (5, 6) | Figure 8's test passes, the simulation's checks hold, and the chapter's last run (`--concurrency 4n --rate 30 --time-limit 60 --nemesis partition --nemesis-interval 10 --test-count 10`) passes on 3 and 5 nodes |
-| L5 | The on-disk log, its failing-file tests, and restarts in the simulation | The disk tests pass, and the simulation's crashes and restarts never break a check |
-| L6 | Snapshots (8) | The simulation installs snapshots under faults, and the L4 run passes with N = 100 |
-| L7 | Faster reads (9), with the read switch | The simulation's read check holds with pauses, the L4 run passes with both switches, and Maelstrom's latency graphs are compared |
-| Optional | Pre-vote, membership changes, Chained Raft compared with this one | |
+raftkv is built in steps L0 to L7, in Maelstrom's order, each reviewed against this document by the `raft-review` skill. The steps with what each is done when, the Claude skills made along the way, and the rules for commits and CI are in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Done when
 
-- `cargo test` passes on Windows and under WSL, including Figure 8 and the simulation's sweep on 3 and 5 nodes, and a failing seed replays the same run.
+- `cargo test --locked --workspace --all-features` passes on Windows and under WSL, including Figure 8 and the simulation's sweep on 3 and 5 nodes, and a failing seed replays the same run.
 - Maelstrom v0.2.4's `lin-kv` passes the chapter's last run on 3 and 5 nodes, with reads through the log and with read index.
 - The failing-file tests and the simulation's restarts show that no node sends a vote or an acknowledgement before what it depends on is synced.
 - The latency of reads through the log and with read index is compared in the write-up, from Maelstrom's graphs.
-- Each skill triggers on its prompts and does what its description says.
 
 ## Later versions
 

@@ -31,7 +31,7 @@ git, the formatter, the linter and the tests have already run. Their output, wit
 
 Read these before the code, so you judge the code against the design and not the other way round:
 
-1. The step's row in the build order of `docs/DESIGN.md`, and every section of DESIGN.md the row's topics touch.
+1. The step's row in the build order of `docs/DEVELOPMENT.md`, and every section of `docs/DESIGN.md` and `docs/TESTING.md` the row's topics touch.
 2. The protocols the row names, in `docs/protocols/`: the pseudo code, and the exits table if it has one.
 3. If the project's private instructions point to implementation notes, the section of those notes for this step.
 
@@ -75,7 +75,7 @@ Start with the tools' line, then one line counting the claims, such as `Claims: 
 1. Breaks the design: the code does something DESIGN.md or a protocol rules out, or misses something they require.
 2. Code and design disagree: the code may be the better choice. Say why, and leave the decision to the user.
 3. Claims and sources: each claim that isn't Confirmed. Confirmed claims are only counted, never listed.
-4. Missing tests: DESIGN.md asks for one test per row of the exits tables (protocols 1 and 6), Figure 8 replayed step by step, Figure 13's rules 6 and 7, the failing-file tests, and the simulation's checks.
+4. Missing tests: DESIGN.md and TESTING.md ask for one test per row of the exits tables (protocols 1 and 6), Figure 8 replayed step by step, Figure 13's rules 6 and 7, the failing-file tests, and the simulation's checks.
 
 Write each problem like this:
 

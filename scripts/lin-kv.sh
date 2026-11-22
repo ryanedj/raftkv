@@ -59,6 +59,8 @@ cd "$work" || { echo "lin-kv.sh: can't enter $work"; exit 3; }
 # One run at a time: two share maelstrom.out and store/latest
 exec 9> lin-kv.lock
 flock -n -E 3 9 || { echo "lin-kv.sh: another run is in progress in $work"; exit 3; }
+# Maelstrom starts every node in /tmp and deletes nothing
+rm -rf /tmp/raftkv-*
 store_before="$(readlink -f store/latest 2> /dev/null)"
 
 echo "== maelstrom test -w lin-kv --bin <node> $*"

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::io::BufRead;
+use std::path::PathBuf;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
@@ -14,12 +15,16 @@ use maelstrom::{Node, Runtime};
 use raft::{Config, Core, Index, Input, Payload, Term};
 use tokio::io::{AsyncWriteExt, BufReader};
 
+use crate::disk::Disk;
 use crate::map::Map;
 use crate::wire::{Answer, Command};
 
 /// Runs the node until stdin closes, or the handler fails.
 pub async fn run() -> maelstrom::Result<()> {
-    let handler = Arc::new(NodeHandler::default());
+    let handler = Arc::new(NodeHandler {
+        folder: std::env::args_os().nth(1).map(PathBuf::from),
+        ..NodeHandler::default()
+    });
     let runtime = Runtime::new().with_handler(handler.clone());
 
     // Stdin, on a thread of its own
@@ -64,6 +69,8 @@ pub async fn run() -> maelstrom::Result<()> {
 
 #[derive(Default)]
 struct NodeHandler {
+    // Where the log lives and is reloaded from, if none, a new folder is created
+    folder: Option<PathBuf>,
     node_loop: Mutex<Option<(mpsc::Sender<Message>, JoinHandle<()>)>>,
 }
 
@@ -75,17 +82,25 @@ impl Node for NodeHandler {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if message.get_type() == "init" {
+            // std's seed comes from the OS
+            let seed = RandomState::new().hash_one(0);
+
+            // 2. Load what was saved. A plain error: no init_ok, the node exits
+            let folder = self.folder.clone().unwrap_or_else(|| {
+                PathBuf::from(format!("raftkv-{}-{seed:016x}", runtime.node_id()))
+            });
+            let (mut disk, saved) = Disk::open(&folder)?;
+
             // 4. Start the core, start the loop
             let mut core: Core<Command> = Core::new(Config {
                 me: runtime.node_id().to_string(),
                 peers: runtime.neighbours().cloned().collect(),
-                // std's seed comes from the OS
-                seed: RandomState::new().hash_one(0),
+                seed,
                 base_election_timeout: 40,
                 heartbeat_interval: 20,
-                term: 0,
-                vote: None,
-                log: Vec::new(),
+                term: saved.term,
+                vote: saved.vote,
+                log: saved.log,
             });
             let (sender, receiver) = mpsc::channel::<Message>();
             let handle = tokio::runtime::Handle::current();
@@ -178,6 +193,14 @@ impl Node for NodeHandler {
                             }
                         }
                     }
+
+                    // 2, steps 3 and 4. Save, then sync; on failure exit, sending nothing
+                    if (output.save.is_some() || !output.entries.is_empty())
+                        && let Err(error) = disk.save(output.save.as_ref(), &output.entries)
+                    {
+                        eprintln!("save failed: {error}");
+                        std::process::exit(1);
+                    }
                     if (core.role(), core.term()) != before {
                         eprintln!(
                             "{:?} in term {}, last index {}",
@@ -253,6 +276,7 @@ mod tests {
         let (inputs, stopped_loop) = mpsc::channel();
         drop(stopped_loop);
         let handler = NodeHandler {
+            folder: None,
             node_loop: Mutex::new(Some((inputs, std::thread::spawn(|| {})))),
         };
         let message: Message = serde_json::from_value(json!({

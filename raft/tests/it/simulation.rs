@@ -46,6 +46,7 @@ struct Cluster {
     committed: BTreeMap<NodeId, Vec<Entry>>,
     chosen: BTreeMap<Index, Entry>,
     committed_under_faults: bool,
+    restarted_with_entries: bool,
 }
 
 impl Cluster {
@@ -300,6 +301,7 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
         committed: BTreeMap::new(),
         chosen: BTreeMap::new(),
         committed_under_faults: false,
+        restarted_with_entries: false,
     };
 
     for _ in 0..1000 {
@@ -334,6 +336,35 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
         if paused != cluster.paused {
             cluster.note(format_args!("paused {paused:?}"));
             cluster.paused = paused;
+        }
+
+        // A node crashes and restarts from what its steps asked to save
+        let crashed = cluster.rng.rand_range(0..nodes as u32) as usize;
+        if let (Some(node), true) = (ids.get(crashed), cluster.chance(10)) {
+            let saved = cluster.saved.get(node).cloned().unwrap_or(Save {
+                term: 0,
+                vote: None,
+            });
+            let log = cluster.saved_logs.get(node).cloned().unwrap_or_default();
+            cluster.restarted_with_entries |= !log.is_empty();
+            cluster.note(format_args!(
+                "{node} restarts in term {} with {} entries",
+                saved.term,
+                log.len()
+            ));
+            let core = Core::new(Config {
+                me: node.clone(),
+                peers: ids.iter().filter(|peer| *peer != node).cloned().collect(),
+                seed: u64::from(cluster.rng.rand_u32()),
+                base_election_timeout: 10,
+                heartbeat_interval: 3,
+                term: saved.term,
+                vote: saved.vote,
+                log,
+            });
+            cluster.cores.insert(node.clone(), core);
+            // Its commit index starts again at 0, so it commits again from index 1
+            cluster.committed.remove(node);
         }
 
         // A client asks a node that runs, only a leader keeps the command
@@ -419,16 +450,19 @@ fn the_sweep_holds_on_3_and_5_nodes() {
     let mut most_elected = 0;
     let mut cut_within_a_term = false;
     let mut committed_under_faults = false;
+    let mut restarted_with_entries = false;
     for nodes in [3, 5] {
         for seed in seeds.clone() {
             let cluster = simulate(seed, nodes, replayed.is_some());
             most_elected = most_elected.max(cluster.elected.len());
             cut_within_a_term |= cluster.cut_within_a_term;
             committed_under_faults |= cluster.committed_under_faults;
+            restarted_with_entries |= cluster.restarted_with_entries;
         }
     }
 
-    // Several elections, and a log cut back partway through a term, somewhere in the sweep
+    // Several elections, a log cut back partway through a term, and a restart, somewhere in the
+    // sweep
     assert!(
         replayed.is_some() || most_elected >= 5,
         "at most {most_elected} leaders in a run"
@@ -440,6 +474,10 @@ fn the_sweep_holds_on_3_and_5_nodes() {
     assert!(
         replayed.is_some() || committed_under_faults,
         "nothing was committed while faults ran"
+    );
+    assert!(
+        replayed.is_some() || restarted_with_entries,
+        "no node holding entries restarted"
     );
 }
 

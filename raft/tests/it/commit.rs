@@ -7,7 +7,7 @@ use crate::common::{
     heartbeat, leader, leader_of, tick_until_output, vote_reply,
 };
 
-/// A leader of term 1 among five nodes, with `proposals` commands appended.
+/// A leader of term 1 among five nodes, with "proposals" commands appended.
 fn leader_of_five(proposals: u64) -> Core {
     let mut core = Core::new(config("n0", &["n1", "n2", "n3", "n4"]));
     tick_until_output(&mut core);
@@ -147,7 +147,7 @@ fn a_leader_says_where_a_proposal_went_and_the_others_say_nothing() {
     assert_eq!(candidate.step(Input::Propose(7)).proposed, None);
 }
 
-// Figure 8 (page 8 of the paper, saved as `raft-paper-2026-10-30-page-8.png`): n0 to n4 are the
+// Figure 8: n0 to n4 are the
 // figure's S1 to S5. Each leader appends a no-op, so the entry the figure gives a term is that
 // leader's no-op.
 
@@ -180,7 +180,7 @@ fn restarted(me: &str, term: Term, terms: &[Term]) -> Core {
     })
 }
 
-/// Ticks a core until it asks for votes in `term`, and returns its requests. The requests of the
+/// Ticks a core until it asks for votes in "term", and returns its requests. The requests of the
 /// terms it stands for before that are lost.
 fn stands_for(core: &mut Core, term: Term) -> Output {
     loop {
@@ -202,7 +202,7 @@ fn stands_for(core: &mut Core, term: Term) -> Output {
 }
 
 /// The figure's (c), from page 8 of the paper, reached from (a) through real steps: S1 leads term
-/// 4 with `[1, 2, 4]`, S2 and S3 hold `[1, 2]`, S4 `[1]` and S5 `[1, 3]`. Nothing is committed.
+/// 4 with "[1, 2, 4]", S2 and S3 hold "[1, 2]", S4 "[1]" and S5 "[1, 3]". Nothing is committed.
 ///
 /// A crash is a core dropped, and S1's restart a new core from its term, vote and log, as the disk
 /// will give them at L5. S1's own requests would carry the entry of term 2 to S3 together with its

@@ -19,6 +19,6 @@ else
   echo
 fi
 run cargo fmt --check
-run cargo clippy --all-targets
-run cargo test --quiet
+run cargo clippy --all-targets --all-features
+run cargo test --quiet --all-features
 exit 0

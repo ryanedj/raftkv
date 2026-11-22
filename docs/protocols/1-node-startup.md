@@ -2,7 +2,7 @@
 
 **Inputs:** given by Maelstrom and the `maelstrom-node` runtime when the node starts:
 - `init`: Maelstrom's first message to the node, with `node_id` (this node) and `node_ids` (every node, this one included); the runtime records both before calling the handler
-- `disk`: what this node saved before, possibly nothing (a first start)
+- `disk`: what this node saved before, possibly nothing (a first start). Its folder is the node's first argument, with none, a new folder that is never reloaded
 
 **Output:** a running node: its core and map, handed to [2. Node loop](2-node-loop.md) on a thread of its own, and `init_ok` sent by the runtime; or an exit, without `init_ok`. After that, every message handed to the loop, until stdin closes and the loop has handled them all, answering `13` (crash, an indefinite error, the request may still be applied, see the [error codes](6-client-request.md#error-codes)) to each client still waiting for a commit.
 
@@ -69,7 +69,7 @@ function NodeHandler.process(runtime, message):
     return Ok
 ```
 
-`empty_snapshot` is an empty map, with `last_index` and `last_term` both 0. The core keeps the snapshot so that, as leader, it can send it to a follower behind it ([8. Snapshots](8-snapshots.md), step 3). `disk.read_all` reads the snapshot file, then replays the log (DESIGN, On-disk format): the last term-and-vote record wins, an entry replaces every entry from its index on, entries the snapshot covers are skipped, and a cut or damaged last record is dropped, since it was never fully synced. A damaged record before the last one, or a snapshot file that doesn't read back, is `Damaged`.
+`empty_snapshot` is an empty map, with `last_index` and `last_term` both 0. The core keeps the snapshot so that, as leader, it can send it to a follower behind it ([8. Snapshots](8-snapshots.md), step 3). `disk.read_all` reads the snapshot file, then replays the log (DESIGN, On-disk format): the last term-and-vote record wins, an entry replaces every entry from its index on, entries the snapshot covers are skipped, and a cut or damaged last record is dropped, since it was never fully synced. A record whose checksum fails with bytes after it, a record that isn't readable, or a snapshot file that doesn't read back, is `Damaged`. A length running past the end of the file is a cut record wherever it sits, and is dropped with everything after it
 
 The runtime sends `init_ok` after the handler returns, and none when it returns an error that isn't an RPC error; `run` then ends with that error (DESIGN, Maelstrom I/O). A message that arrives before step 4 has run (another node may start sending while this one loads) is dropped, as a lost message, which Raft tolerates. The channel is a std channel: sending into it never waits, so the runtime's tasks never block. A send fails only once the loop has stopped, which a panic would do, the handler's error then ends the runtime, so the node exits rather than read messages it never answers (DESIGN, Assumptions: a node follows the protocol or stops).
 

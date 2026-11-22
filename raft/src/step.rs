@@ -295,7 +295,7 @@ impl<C: Clone> Core<C> {
             .map_or((0, 0), |entry| (entry.index, entry.term))
     }
 
-    /// The term of the entry at `index`: 0 before the first, none past the last.
+    /// The term of the entry at "index": 0 before the first, none past the last.
     pub(crate) fn term_at(&self, index: Index) -> Option<Term> {
         match index {
             0 => Some(0),
@@ -309,7 +309,7 @@ impl<C: Clone> Core<C> {
     }
 }
 
-/// Where the entry at `index` sits in the log. Indexes start at 1.
+/// Where the entry at "index" sits in the log. Indexes start at 1.
 pub(crate) fn position(index: Index) -> usize {
     (index - 1) as usize
 }
