@@ -16,9 +16,14 @@ participant "node" as Node
 participant "core" as Core
 end box
 
-note over C, Core
-given <latex>r</latex> a client's message with its <latex>\mathtt{msg\_id}</latex>; <latex>R</latex> the requests: a read, write or cas with every field its type needs;
-<latex>W</latex> the node's waiting clients, by entry index and term <latex>(i, t)</latex>; <latex>\ell</latex> the leader the core last heard from (<latex>\bot</latex> none).
+box "Leader" #LightBlue
+participant "leader" as L
+end box
+
+note over C, L
+given <latex>r</latex> a client's message with its <latex>\mathtt{msg\_id}</latex>; <latex>R</latex> the requests: a read, write or cas with every field its type needs; <latex>n</latex> this node;
+<latex>W</latex> its waiting clients, by entry index and term <latex>(i, t)</latex>; <latex>F</latex> its waiting forwards, by the id <latex>f</latex> it forwarded under; <latex>\ell</latex> the leader the core last heard from (<latex>\bot</latex> none);
+<latex>P</latex> the forwards a leader has appended in its term, as pairs <latex>(n, f)</latex>.
 Each client is bound to this node and never resends
 end note
 
@@ -38,16 +43,16 @@ alt if <latex>r \notin R</latex>
 
 else
 
+  rnote over Node #d1d5ef
+    2. step the core
+  end rnote
+
   Node -> Core : propose <latex>r</latex>
-  Core --> Node : <latex>(i, t)</latex>, the entry it appended, or <latex>\bot</latex> if not leading
+  Core --> Node : <latex>(i, t)</latex>, the entry it appended; or <latex>f</latex>, the id it forwarded <latex>r</latex> under, if <latex>\ell \neq \bot</latex>; or <latex>\bot</latex>
 
   alt if <latex>\bot</latex>
 
-    rnote over Node #d1d5ef
-      2. refuse: nothing was proposed
-    end rnote
-
-    Node --> C : error 11, temporarily-unavailable, naming <latex>\ell</latex>
+    Node --> C : error 11, temporarily-unavailable, definite: nothing was proposed, no leader is known
 
   else
 
@@ -56,27 +61,62 @@ else
     end rnote
 
     rnote over Node #ffffff
-      <latex>\scriptstyle W[(i, t)] \leftarrow (c, \mathtt{msg\_id})</latex>
+      <latex>\scriptstyle \begin{cases} W[(i, t)] \leftarrow (c, \mathtt{msg\_id}) & \quad\text{if appended} \cr F[f] \leftarrow (c, \mathtt{msg\_id}) & \quad\text{if forwarded} \end{cases}</latex>
     end rnote
 
-    ref over Node, Core : call 2. node loop: saved, sent, replicated (4), committed (5)
+    opt if forwarded
 
-    group later: entry <latex>e</latex> at index <latex>i</latex> applied (2, step 6), covered by an installed snapshot (8), or the node's inputs close (2, step 1)
+      Node -> L : forward: its term, <latex>f</latex>, the command of <latex>r</latex>
+
+      rnote over L #d1d5ef
+        4. the leader takes the forward
+      end rnote
+
+      rnote over L #ffffff
+        // a forward of a higher term first goes through step 3 of 3, as any message does
+        <latex>\scriptstyle \begin{cases} \text{appends an entry holding } (n, f) \text{ and the command, } P \leftarrow P \cup \{(n, f)\} & \quad\text{if it leads in the forward's term} \wedge (n, f) \notin P \cr \text{drops it, with no reply} & \quad\text{otherwise} \end{cases}</latex>
+      end rnote
+
+    end
+
+    ref over Node, L : call 2. node loop: saved, sent, replicated (4), committed (5)
+
+    group later: entry <latex>e</latex> applied (2, step 6), an installed snapshot loaded (8), or the node's inputs close (2, step 1)
 
       rnote over Node #d1d5ef
-        4. answer, then forget it
+        5. answer, then forget it
       end rnote
 
-      rnote over Node #ffffff
-        <latex>\scriptstyle a = \begin{cases} \text{the map's result for } r \text{ (7)} & \quad\text{if } e \text{ applied} \wedge e.\mathtt{term} = t \cr 11 & \quad\text{if } e \text{ applied} \wedge e.\mathtt{term} \neq t \text{: } r \text{ can never commit} \cr 13 & \quad\text{if covered by a snapshot or the inputs close: } r \text{ may have been applied, so the error is indefinite (crash)} \end{cases}</latex>
-      end rnote
+      alt if <latex>r</latex> was appended at <latex>(i, t)</latex>, and <latex>e</latex> is at index <latex>i</latex> or a snapshot covers <latex>i</latex>
+
+        rnote over Node #ffffff
+          <latex>\scriptstyle a = \begin{cases} \text{the map's result for } r \text{ (7)} & \quad\text{if } e \text{ applied} \wedge e.\mathtt{term} = t \cr 11 & \quad\text{if } e \text{ applied} \wedge e.\mathtt{term} \neq t \text{: } r \text{ can never commit} \cr 13 & \quad\text{if covered by a snapshot or the inputs close: } r \text{ may have been applied, so the error is indefinite (crash)} \end{cases}</latex>
+        end rnote
+
+      else <latex>r</latex> was forwarded under <latex>f</latex>
+
+        rnote over Node #ffffff
+          <latex>\scriptstyle a = \begin{cases} \text{the map's result for } r \text{ (7)} & \quad\text{if } e \text{ applied} \wedge e.\mathtt{payload} \text{ holds } (n, f) \cr 13 & \quad\text{if a snapshot is loaded, which may cover } r \text{, or the inputs close: } r \text{ may have been applied, so the error is indefinite (crash)} \end{cases}</latex>
+        end rnote
+
+      end
 
       Node --> C : <latex>a</latex>, in reply to <latex>\mathtt{msg\_id}</latex>
 
     end
 
+    group later: the node's term changes while <latex>F \neq \emptyset</latex> (2, step 6), after that input's entries are applied
+
+      rnote over Node #d1d5ef
+        6. forwards wait no longer
+      end rnote
+
+      Node --> C : error 13, crash, for each <latex>f \in F</latex>: the old leader may have appended <latex>r</latex>, so the error is indefinite
+
+    end
+
     rnote over Node #d1d5ef
-      5. a node that stops leading keeps <latex>W</latex>
+      7. a node that stops leading keeps <latex>W</latex>
     end rnote
 
   end

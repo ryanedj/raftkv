@@ -42,6 +42,8 @@ pub struct Core<C> {
     pub(crate) next_index: BTreeMap<NodeId, Index>,
     pub(crate) match_index: BTreeMap<NodeId, Index>,
     pub(crate) ticks_since_send: BTreeMap<NodeId, Ticks>,
+    // As leader: the forwards appended in this term, by follower and id
+    pub(crate) placed_forwards: BTreeSet<(NodeId, u64)>,
 }
 
 impl<C: Clone> Core<C> {
@@ -68,6 +70,7 @@ impl<C: Clone> Core<C> {
             next_index: BTreeMap::new(),
             match_index: BTreeMap::new(),
             ticks_since_send: BTreeMap::new(),
+            placed_forwards: BTreeSet::new(),
         }
     }
 
@@ -78,6 +81,18 @@ impl<C: Clone> Core<C> {
                 if self.role == Role::Leader {
                     self.append_to_own_log(Payload::Command(command), &mut output);
                     output.proposed = output.entries.last().map(|entry| (entry.index, entry.term));
+                } else if let Some(leader) = self.leader.clone() {
+                    // 6, step 2. Forward it to the leader, under an id the follower finds it by
+                    let id = u64::from(self.rng.rand_u32()) << 32 | u64::from(self.rng.rand_u32());
+                    output.send.push((
+                        leader,
+                        Message::Forward {
+                            term: self.term,
+                            id,
+                            command,
+                        },
+                    ));
+                    output.forwarded = Some(id);
                 }
             }
             Input::Tick if self.role == Role::Leader => self.send_entries_to_followers(&mut output),
@@ -179,14 +194,16 @@ impl<C: Clone> Core<C> {
 
                     // 4, step 3. Check the entry before the new ones
                     if term != self.term || self.term_at(previous_index) != Some(previous_term) {
-                        let (last_index, _) = self.last_entry();
+                        let (hint_index, hint_term) =
+                            self.last_not_after_term(previous_index, previous_term);
                         output.send.push((
                             from,
                             Message::AppendReply {
                                 term: self.term,
                                 outcome: AppendOutcome::Refused {
                                     previous_index,
-                                    last_index,
+                                    hint_index,
+                                    hint_term,
                                 },
                             },
                         ));
@@ -221,6 +238,19 @@ impl<C: Clone> Core<C> {
                         },
                     ));
                 }
+                Message::Forward { term, id, command } => {
+                    // 6, step 4. Append it once, if this node leads the forward's term
+                    self.adopt_higher_term(term, &mut output);
+                    if self.role == Role::Leader
+                        && term == self.term
+                        && self.placed_forwards.insert((from.clone(), id))
+                    {
+                        self.append_to_own_log(
+                            Payload::Forwarded { from, id, command },
+                            &mut output,
+                        );
+                    }
+                }
                 Message::AppendReply { term, outcome } => {
                     // 4, step 5. Take the reply into account
                     self.adopt_higher_term(term, &mut output);
@@ -233,14 +263,34 @@ impl<C: Clone> Core<C> {
                             let matched = self.match_index.entry(from).or_default();
                             *matched = (*matched).max(match_index);
                             *next_index = (*next_index).max(*matched + 1);
+                            let commit_before = self.commit_index;
                             self.advance_commit_index(&mut output);
+
+                            // 4, step 5. Every follower is due at the next tick, which carries
+                            // the new commit index
+                            if self.commit_index > commit_before {
+                                for follower in &self.peers {
+                                    self.ticks_since_send
+                                        .insert(follower.clone(), self.heartbeat_interval);
+                                }
+                            }
                         }
                         AppendOutcome::Refused {
                             previous_index,
-                            last_index,
+                            hint_index,
+                            hint_term,
                         } => {
                             if previous_index == *next_index - 1 {
-                                *next_index = (*next_index - 1).min(last_index + 1).max(1);
+                                // 4, step 5. Skip back over every entry of ours whose term is
+                                // larger than the follower's at its hint
+                                let current = *next_index;
+                                let probe = if hint_term > 0 {
+                                    self.last_not_after_term(hint_index, hint_term).0
+                                } else {
+                                    hint_index
+                                };
+                                self.next_index
+                                    .insert(from, (current - 1).min(probe + 1).max(1));
                             }
                         }
                     }
@@ -301,6 +351,20 @@ impl<C: Clone> Core<C> {
             0 => Some(0),
             _ => self.log.get(position(index)).map(|entry| entry.term),
         }
+    }
+
+    /// The last entry at or before `index` whose term is no greater than `term`, as its index and
+    /// term, or 0 and 0 when there is none.
+    pub(crate) fn last_not_after_term(&self, index: Index, term: Term) -> (Index, Term) {
+        let (last_index, _) = self.last_entry();
+        (1..=index.min(last_index))
+            .rev()
+            .find_map(|candidate| {
+                self.term_at(candidate)
+                    .filter(|entry_term| *entry_term <= term)
+                    .map(|entry_term| (candidate, entry_term))
+            })
+            .unwrap_or((0, 0))
     }
 
     pub(crate) fn majority(&self) -> usize {

@@ -12,7 +12,7 @@ and the core's state: `term`, `vote`, `log`, `commit_index`, and `snapshot` (its
 **Calls:**
 - [4. Replication](4-replication.md), step 2's term rules, at step 4, and step 5, at step 7
 - [5. Commit rule](5-commit-rule.md), at step 7, through 4's step 5
-- [6. Client request](6-client-request.md), step 4 (`answer_clients_covered_by_snapshot`), at step 6
+- [6. Client request](6-client-request.md), step 5 (`answer_clients_covered_by_snapshot`, which also answers every waiting forward `13`, since the node can't tell which entries the snapshot covers), at step 6
 
 **Called by:**
 - [2. Node loop](2-node-loop.md), at step 7 (steps 1 and 2), and at steps 3 and 6 for an `install` (step 6)
@@ -82,9 +82,9 @@ function save_installed_snapshot(snapshot, core, disk):
     return disk.replace_snapshot(snapshot) and disk.replace_log(core.term, core.vote, core.log)
 
 
-function load_installed_snapshot(snapshot, waiting_clients):
+function load_installed_snapshot(snapshot, waiting_clients, waiting_forwards):
     // step 6, the node's part before later entries are applied (2, step 6)
-    answer_clients_covered_by_snapshot(snapshot.last_index, waiting_clients)   // calls 6
+    answer_clients_covered_by_snapshot(snapshot.last_index, waiting_clients, waiting_forwards)   // calls 6
     return map_from_snapshot(snapshot)
 ```
 

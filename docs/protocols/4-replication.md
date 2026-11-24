@@ -57,8 +57,9 @@ function on_append_entries(core, from, request, output):
                        or (request.previous_index <= last_index(core)
                            and term_at(core, request.previous_index) == request.previous_term)
     if request.term != core.term or not previous_matches:
+        (hint_index, hint_term) = last_not_after_term(core, request.previous_index, request.previous_term)
         output.send.add(from, AppendReply(core.term, request.round, Refused,
-                                          request.previous_index, last_index(core)))
+                                          request.previous_index, hint_index, hint_term))
         return
 
     // 4. Keep what matches, replace what conflicts
@@ -88,13 +89,25 @@ function on_append_reply(core, from, reply, output):
     if reply is Accepted:
         core.match_index[from] = max(core.match_index[from], reply.match_index)
         core.next_index[from] = max(core.next_index[from], core.match_index[from] + 1)
+        commit_before = core.commit_index
         advance_commit_index(core, output)                            // calls 5
+        if core.commit_index > commit_before:
+            // every follower is due at the next tick, which carries the new commit index
+            for follower in core.peers:
+                core.ticks_since_send[follower] = heartbeat_interval
     else if reply.previous_index == core.next_index[from] - 1:
-        core.next_index[from] = max(1, min(core.next_index[from] - 1, reply.last_index + 1))
+        // skip back over every entry of ours whose term is larger than the follower's at its hint
+        probe = reply.hint_index
+        if reply.hint_term > 0:
+            (probe, _) = last_not_after_term(core, reply.hint_index, reply.hint_term)
+        core.next_index[from] = max(1, min(core.next_index[from] - 1, probe + 1))
 ```
 
-`term_at(core, index)` is the term of the entry at `index`, or the snapshot's `last_term` when `index` is the snapshot's `last_index`. `last_index(core)` is the index of the last log entry, or the snapshot's `last_index` when the log after it is empty. `heartbeat_interval` is H (DESIGN, Time and randomness). `round` is the leader's round for the faster reads ([9. Faster reads](9-faster-reads.md)): every request carries it and every reply echoes it, accepted or refused. A refused follower gets its next request at the next tick, by step 1.
+`term_at(core, index)` is the term of the entry at `index`, or the snapshot's `last_term` when `index` is the snapshot's `last_index`. `last_not_after_term(core, index, term)` is the last entry at or before `index` (and no later than the log's last) whose term is no greater than `term`, as its index and term, or 0 and 0 when there is none. `last_index(core)` is the index of the last log entry, or the snapshot's `last_index` when the log after it is empty. `heartbeat_interval` is H (DESIGN, Time and randomness). `round` is the leader's round for the faster reads ([9. Faster reads](9-faster-reads.md)): every request carries it and every reply echoes it, accepted or refused. A refused follower gets its next request at the next tick, by step 1.
+
+A follower learns a commit only through the `commit_index` of a request. Without the last lines of step 5, a commit would reach the followers at the next request that carries entries, or at the next heartbeat, 1 s under Maelstrom, which is as long as a client waits. A follower that forwarded a client's request answers it only once it has applied the entry ([6. Client request](6-client-request.md)), so it would stall for up to that second whenever the log is idle. Making every follower due at the next tick bounds that wait to a tick and a round trip. etcd sends the new commit index at once, after `maybeCommit` (`bcastAppend`, `raft.go` L1542-L1546); here it goes at the next tick, with any new entries, as everything else does.
 
 ## Compared with
 
+- The paper (§5.3) offers an optional optimization: a refusal carries the term of the conflicting entry and the first index the follower holds for it, so the leader skips a whole term, and it doubts the optimization is needed. etcd's refusal carries a hint index and a term instead, found by `findConflictByTerm` on the follower (`raft.go` L1815-L1822), and its leader skips its own entries of a larger term (L1425-L1450), "at most once per term found in the leader's log". Steps 3 and 5 do the same. The simulation with forwarding found a follower with about 100 conflicting entries that took about 350 ticks to bring back at one index per round trip (DESIGN, Messages).
 - The Students' Guide to Raft: a heartbeat must go through the same checks as any AppendEntries; a follower "MUST NOT truncate its log" when it already has the entries sent, since the request may be outdated; the commit index takes the min with "the index of the last new entry"; the leader sets `matchIndex` from the request it sent, never from its current state. Steps 3, 4 and 5 follow each point, step 5 through the index the reply carries (DESIGN, Messages).

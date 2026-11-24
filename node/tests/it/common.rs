@@ -134,7 +134,9 @@ impl RunningNode {
     /// The next message that matches, skipping the others: an entry nobody acknowledged is sent
     /// again every tick.
     pub fn receive_until(&self, matches: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
+            assert!(Instant::now() < deadline, "no matching message within 10 s");
             let message = self.receive();
             if matches(&message) {
                 return message;

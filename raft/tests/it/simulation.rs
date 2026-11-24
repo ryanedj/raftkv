@@ -9,7 +9,7 @@ use std::fmt::Arguments;
 use oorandom::Rand32;
 use raft::{Index, NodeId, Role, Save, Term};
 
-use crate::common::{Config, Core, Entry, Input, Message, Output};
+use crate::common::{Config, Core, Entry, Input, Message, Output, Payload};
 
 struct Packet {
     from: NodeId,
@@ -47,6 +47,9 @@ struct Cluster {
     chosen: BTreeMap<Index, Entry>,
     committed_under_faults: bool,
     restarted_with_entries: bool,
+    // The index each command was committed at, and whether any forwarded one was
+    command_index: BTreeMap<u64, Index>,
+    forward_committed: bool,
 }
 
 impl Cluster {
@@ -107,6 +110,7 @@ impl Cluster {
         let core = self.cores.get_mut(node).expect("a node of the cluster");
         let output = core.step(input.clone());
         let (role, term, vote) = (core.role(), core.term(), core.vote().cloned());
+        let leader_known = core.leader().is_some();
         if input != Input::Tick || output != Output::default() {
             self.note(format_args!(
                 "{node} {input:?}: {role:?} in term {term}, {output:?}"
@@ -188,12 +192,18 @@ impl Cluster {
             }
         }
 
-        // A proposal is placed exactly when the node leads
+        // A proposal is placed when the node leads, forwarded when it follows a known leader, and
+        // dropped otherwise
         if matches!(input, Input::Propose(_)) {
             assert_eq!(
                 output.proposed.is_some(),
                 role == Role::Leader,
                 "{label}: {node} placed a proposal, or refused one, wrongly"
+            );
+            assert_eq!(
+                output.forwarded.is_some(),
+                role != Role::Leader && leader_known,
+                "{label}: {node} forwarded a proposal, or kept one, wrongly"
             );
         }
 
@@ -217,6 +227,16 @@ impl Cluster {
                 "{label}: {node} committed a different entry at index {}",
                 entry.index
             );
+            // A command is committed at one index only, a forward appended twice would break it
+            if let Payload::Command(command) | Payload::Forwarded { command, .. } = &entry.payload {
+                let index = *self.command_index.entry(*command).or_insert(entry.index);
+                assert_eq!(
+                    index, entry.index,
+                    "{label}: command {command} committed at indexes {index} and {}",
+                    entry.index
+                );
+            }
+            self.forward_committed |= matches!(entry.payload, Payload::Forwarded { .. });
             committed.push(entry.clone());
         }
         assert_eq!(
@@ -302,6 +322,8 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
         chosen: BTreeMap::new(),
         committed_under_faults: false,
         restarted_with_entries: false,
+        command_index: BTreeMap::new(),
+        forward_committed: false,
     };
 
     for _ in 0..1000 {
@@ -451,6 +473,7 @@ fn the_sweep_holds_on_3_and_5_nodes() {
     let mut cut_within_a_term = false;
     let mut committed_under_faults = false;
     let mut restarted_with_entries = false;
+    let mut forward_committed = false;
     for nodes in [3, 5] {
         for seed in seeds.clone() {
             let cluster = simulate(seed, nodes, replayed.is_some());
@@ -458,6 +481,7 @@ fn the_sweep_holds_on_3_and_5_nodes() {
             cut_within_a_term |= cluster.cut_within_a_term;
             committed_under_faults |= cluster.committed_under_faults;
             restarted_with_entries |= cluster.restarted_with_entries;
+            forward_committed |= cluster.forward_committed;
         }
     }
 
@@ -478,6 +502,10 @@ fn the_sweep_holds_on_3_and_5_nodes() {
     assert!(
         replayed.is_some() || restarted_with_entries,
         "no node holding entries restarted"
+    );
+    assert!(
+        replayed.is_some() || forward_committed,
+        "no forwarded command was committed"
     );
 }
 

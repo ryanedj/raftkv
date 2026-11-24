@@ -111,6 +111,8 @@ impl Node for NodeHandler {
                 let mut next_tick = Instant::now() + tick_interval;
                 // By the index and term of the entry each client's request was proposed as
                 let mut waiting_clients: BTreeMap<(Index, Term), Message> = BTreeMap::new();
+                // By the id each client's request was forwarded under
+                let mut waiting_forwards: BTreeMap<u64, Message> = BTreeMap::new();
                 let answer_client = |request: Message, answer: Answer| {
                     let replier = runtime.clone();
                     runtime.spawn(async move {
@@ -128,8 +130,11 @@ impl Node for NodeHandler {
                         .recv_timeout(next_tick.saturating_duration_since(Instant::now()))
                     {
                         Err(RecvTimeoutError::Disconnected) => {
-                            // 6, step 4. The clients still waiting may be applied later
-                            for request in std::mem::take(&mut waiting_clients).into_values() {
+                            // 6, step 5. The clients still waiting may be applied later
+                            for request in std::mem::take(&mut waiting_clients)
+                                .into_values()
+                                .chain(std::mem::take(&mut waiting_forwards).into_values())
+                            {
                                 answer_client(
                                     request,
                                     Answer::Error {
@@ -175,22 +180,22 @@ impl Node for NodeHandler {
                     let before = (core.role(), core.term());
                     let output = core.step(input);
                     if let Some(request) = client {
-                        match output.proposed {
-                            // 6, step 2. Refuse: nothing was proposed
-                            None => answer_client(
+                        match (output.proposed, output.forwarded) {
+                            // 6, step 3. Note who waits
+                            (Some(entry), _) => {
+                                waiting_clients.insert(entry, request);
+                            }
+                            (None, Some(id)) => {
+                                waiting_forwards.insert(id, request);
+                            }
+                            // 6, step 2. Refuse: nothing was proposed or forwarded
+                            (None, None) => answer_client(
                                 request,
                                 Answer::Error {
                                     code: 11,
-                                    text: format!(
-                                        "not the leader; last heard from: {}",
-                                        core.leader().map_or("none", String::as_str)
-                                    ),
+                                    text: "no leader known".to_string(),
                                 },
                             ),
-                            // 6, step 3. Note who waits
-                            Some(entry) => {
-                                waiting_clients.insert(entry, request);
-                            }
                         }
                     }
 
@@ -224,9 +229,19 @@ impl Node for NodeHandler {
                         let mut result = match entry.payload {
                             Payload::NoOp => None,
                             Payload::Command(command) => Some(map.apply(command)),
+                            Payload::Forwarded { from, id, command } => {
+                                // 6, step 5. A forward of this node's own: answer its client
+                                let answer = map.apply(command);
+                                if from == runtime.node_id()
+                                    && let Some(request) = waiting_forwards.remove(&id)
+                                {
+                                    answer_client(request, answer);
+                                }
+                                None
+                            }
                         };
 
-                        // 6, step 4. Answer each client waiting at this index, then forget it
+                        // 6, step 5. Answer each client waiting at this index, then forget it
                         let waiting: Vec<(Index, Term)> = waiting_clients
                             .range((entry.index, Term::MIN)..=(entry.index, Term::MAX))
                             .map(|(key, _)| *key)
@@ -247,6 +262,21 @@ impl Node for NodeHandler {
                                     .to_string(),
                             });
                             answer_client(request, answer);
+                        }
+                    }
+
+                    // 6, step 6. A new term, once this input's entries are applied, the old
+                    // leader may have appended the forwards still waiting
+                    if core.term() != before.1 {
+                        for request in std::mem::take(&mut waiting_forwards).into_values() {
+                            answer_client(
+                                request,
+                                Answer::Error {
+                                    code: 13,
+                                    text: "the term changed; the old leader may have appended it"
+                                        .to_string(),
+                                },
+                            );
                         }
                     }
                 }

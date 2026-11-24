@@ -15,7 +15,7 @@ and the core's state: `term` and `vote` (saved), `role`, `election_elapsed` and 
 
 **Called by:**
 - [2. Node loop](2-node-loop.md), at step 2, for each tick, `RequestVote` and `VoteReply`
-- step 3 (`adopt_higher_term`) by every protocol that receives a message carrying a term: [4. Replication](4-replication.md), [8. Snapshots](8-snapshots.md), [9. Faster reads](9-faster-reads.md)
+- step 3 (`adopt_higher_term`) by every protocol that receives a message carrying a term: [4. Replication](4-replication.md), [6. Client request](6-client-request.md) (a forward), [8. Snapshots](8-snapshots.md), [9. Faster reads](9-faster-reads.md)
 
 ## Pseudo code
 
@@ -99,6 +99,7 @@ function become_leader(core, output):
         core.match_index[peer] = 0
         core.acked_round[peer] = 0
     core.round = 0
+    core.placed_forwards = empty                              // the forwards of this term ([6](6-client-request.md), step 4)
     append_to_own_log(core, NoOp, output)
     core.noop_index = last_index + 1
     send_entries_to_followers(core, output)                  // calls 4

@@ -66,8 +66,9 @@ end rnote
 Clients -> A : write, cas or read
 
 note over Clients
-  a request to another node is
-  refused, naming the leader (6)
+  a request to a follower is forwarded
+  to the leader, which answers
+  through the follower (6)
 end note
 
 A -> AD : appended to its log, on disk
@@ -100,7 +101,7 @@ rnote over A #d1d5ef
   its uncommitted entries get replaced (4)
 end rnote
 
-A --> Clients : as each waiting request's index gets applied: its result, or 11 if another entry took its place (6)
+A --> Clients : as each waiting request's index gets applied: its result, or 11 if another entry took its place; a forward still waiting when its follower's term changes gets 13 (6)
 
 == Snapshots (8) ==
 

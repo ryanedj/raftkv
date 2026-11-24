@@ -58,13 +58,32 @@ fn what_was_saved_is_replayed() {
     let (mut disk, _) = open(&folder);
     disk.save(Some(&save(2, Some("n1"))), &[entry(1, 1), entry(2, 2)])
         .expect("saves");
-    disk.save(None, &[entry(3, 2)]).expect("saves");
+    // Every payload kind, and an id past what a JSON double holds exactly
+    let no_op = Entry {
+        index: 4,
+        term: 2,
+        payload: Payload::NoOp,
+    };
+    let forwarded = Entry {
+        index: 5,
+        term: 2,
+        payload: Payload::Forwarded {
+            from: "n2".to_string(),
+            id: u64::MAX,
+            command: Command::Read { key: json!(1) },
+        },
+    };
+    disk.save(None, &[entry(3, 2), no_op.clone(), forwarded.clone()])
+        .expect("saves");
     drop(disk);
 
     let (_, saved) = open(&folder);
     assert_eq!(saved.term, 2);
     assert_eq!(saved.vote.as_deref(), Some("n1"));
-    assert_eq!(saved.log, vec![entry(1, 1), entry(2, 2), entry(3, 2)]);
+    assert_eq!(
+        saved.log,
+        vec![entry(1, 1), entry(2, 2), entry(3, 2), no_op, forwarded]
+    );
 }
 
 #[test]

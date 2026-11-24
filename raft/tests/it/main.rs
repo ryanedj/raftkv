@@ -3,5 +3,6 @@
 mod commit;
 mod common;
 mod election;
+mod forwarding;
 mod replication;
 mod simulation;

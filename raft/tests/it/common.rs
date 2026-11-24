@@ -93,12 +93,23 @@ pub fn accepted(term: Term, match_index: Index) -> Message {
     }
 }
 
-pub fn refused(term: Term, previous_index: Index, last_index: Index) -> Message {
+/// A refusal whose hint has no term, the leader goes straight to the hint's index.
+pub fn refused(term: Term, previous_index: Index, hint_index: Index) -> Message {
+    refused_at(term, previous_index, hint_index, 0)
+}
+
+pub fn refused_at(
+    term: Term,
+    previous_index: Index,
+    hint_index: Index,
+    hint_term: Term,
+) -> Message {
     Message::AppendReply {
         term,
         outcome: AppendOutcome::Refused {
             previous_index,
-            last_index,
+            hint_index,
+            hint_term,
         },
     }
 }

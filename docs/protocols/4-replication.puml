@@ -71,7 +71,12 @@ group on each tick, while l leads
 
     else
 
-      F --> L : <latex>(t_f, \mathtt{refused}, p, h = \mathit{last}_f)</latex>
+      rnote over F #ffffff
+        // <latex>\scriptstyle h</latex> its last entry at or before <latex>\scriptstyle p</latex> whose term is no greater than <latex>\scriptstyle \mathit{term}(p)</latex>, <latex>\scriptstyle \eta</latex> its term
+        <latex>\scriptstyle h = \max\{\, j \leq \min(p, \mathit{last}_f) : \mathit{term}_f(j) \leq \mathit{term}(p) \,\} \cup \{0\},\quad \eta = \mathit{term}_f(h)</latex>
+      end rnote
+
+      F --> L : <latex>(t_f, \mathtt{refused}, p, h, \eta)</latex>
 
     end
 
@@ -91,10 +96,20 @@ group on each tick, while l leads
 
       ref over L : call 5. commit rule
 
+      opt if the commit index rose
+
+        rnote over L #ffffff
+          <latex>\scriptstyle \text{every follower is due at the next tick, which carries } c</latex>
+        end rnote
+
+      end
+
     else <latex>\mathtt{refused} \wedge t_f = t \wedge p = \mathit{next}[f] - 1</latex>
 
       rnote over L #ffffff
-        <latex>\scriptstyle \mathit{next}[f] \leftarrow \max(1, \min(\mathit{next}[f] - 1, h + 1))</latex>, resent at the next tick
+        // <latex>\scriptstyle h'</latex> where to resume: past every entry of the leader's whose term exceeds <latex>\scriptstyle \eta</latex>, which can't match
+        <latex>\scriptstyle h' = \begin{cases} \max\{\, j \leq \min(h, \mathit{last}) : \mathit{term}(j) \leq \eta \,\} \cup \{0\} & \quad\text{if } \eta > 0 \cr h & \quad\text{otherwise} \end{cases}</latex>
+        <latex>\scriptstyle \mathit{next}[f] \leftarrow \max(1, \min(\mathit{next}[f] - 1, h' + 1))</latex>, resent at the next tick
       end rnote
 
     end

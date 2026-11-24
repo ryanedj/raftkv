@@ -24,7 +24,7 @@ given the core and the map from startup (see 1); this loop runs on a thread of i
 a channel fed by maelstrom-node's handler, and it sends through maelstrom-node's runtime (Raft's messages with send, never reply);
 <latex>i</latex> an input, <latex>o</latex> the core's output for it: <latex>o.\mathtt{save}</latex> (term and vote, if changed), <latex>o.\mathtt{entries}</latex> (new log entries, from an index),
 <latex>o.\mathtt{send}</latex> (messages, each to a node), <latex>o.\mathtt{committed}</latex> (entries newly committed, in log order),
-<latex>o.\mathtt{proposed}</latex> (for a proposal: the entry appended, or <latex>\bot</latex> if not leading), <latex>o.\mathtt{install}</latex> (a snapshot from the leader, installed by the core)
+<latex>o.\mathtt{proposed}</latex> (for a proposal: the entry appended, or <latex>\bot</latex> if not leading), <latex>o.\mathtt{forwarded}</latex> (the id it was forwarded under, or <latex>\bot</latex>), <latex>o.\mathtt{install}</latex> (a snapshot from the leader, installed by the core)
 end note
 
 group while the node runs
@@ -63,7 +63,7 @@ group while the node runs
   Core --> Node : <latex>o</latex>
 
   opt if <latex>i = \mathtt{propose}</latex>
-    ref over Clients, Node : call 6. client request: refuse, or note who waits on <latex>o.\mathtt{proposed}</latex>
+    ref over Clients, Node : call 6. client request: refuse, or note who waits on <latex>o.\mathtt{proposed}</latex> or <latex>o.\mathtt{forwarded}</latex>
   end
 
   rnote over Node #d1d5ef
@@ -103,6 +103,10 @@ group while the node runs
     end
 
     ref over Clients, Map : call 9. faster reads: answer the reads ready, refuse the reads refused
+
+    opt if the core's term changed
+      ref over Clients, Node : call 6. client request: answer the forwards still waiting (step 6), once the entries above are applied
+    end
 
     opt if the log is long enough
 

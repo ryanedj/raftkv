@@ -25,7 +25,7 @@ RAFT_SIM_SEED=7 cargo test -p raft sweep -- --nocapture
 - Integration tests, one test binary per crate (`tests/it/main.rs`), one module per topic.
 - Unit tests (`#[cfg(test)] mod tests` in a source file) only for what the public API can't reach, such as a node loop that has stopped.
 - `raft/tests/it/` covers election (3), replication (4), commit with Figure 8 replayed step by step (5), snapshots with Figure 13's rules 6 and 7 (8), faster reads (9), and the simulation. Known scenarios are written step by step, and the simulation covers the rest.
-- `node/tests/it/` covers Maelstrom's messages, the map (one test per row of [6. Client request](protocols/6-client-request.md)'s exits table that the map decides), the on-disk log (replay, an entry replacing what follows it, a damaged last record dropped), and one test per row of [1. Node startup](protocols/1-node-startup.md)'s exits table.
+- `node/tests/it/` covers Maelstrom's messages, the map (one test per row of [6. Client request](protocols/6-client-request.md)'s exits table that the map decides), the on-disk log (replay of every payload kind, an entry replacing what follows it, a damaged last record dropped), and one test per row of [1. Node startup](protocols/1-node-startup.md)'s exits table.
 - A file that fails on purpose on an append, a sync or a rename (fail points set with `FAILPOINTS`, built with the `failpoints` feature) checks that the node then exits without sending.
 - Each build step has the Maelstrom run specified in [DEVELOPMENT.md](DEVELOPMENT.md#build-order), through `scripts/lin-kv.sh`. The script returns Maelstrom's code: 0 valid, 1 invalid, 2 unknown, 3 when the run couldn't happen.
 
@@ -37,7 +37,8 @@ During a run:
 
 - Each tick, the network may split or heal, a node may pause or resume (sometimes the leader on purpose), and a node may crash and restart from what it saved.
 - Faults run for a while, then stop until a leader settles, a workload must then commit on every node. Leaders also get unique commands during faults, so logs differ partway through a term.
-- After every step, the simulation checks that there is at most one leader per term, committed entries never change, nodes never apply different entries at one index, logs that share an entry agree on everything before it, leaders only append, saved state matches the node's requested saves, and terms and votes survive restarts.
+- After every step, the simulation checks that there is at most one leader per term, committed entries never change, nodes never apply different entries at one index, logs that share an entry agree on everything before it, leaders only append, saved state matches the node's requested saves, terms and votes survive restarts, a proposal is forwarded exactly when the node follows a known leader, and a command is committed at one index only (a forward appended twice would break it).
+- Across a sweep, a forwarded entry must also have been committed at least once.
 - The read check ensures a read returns the last write committed before it began, or a later one.
 - Across a sweep, it checks that commits under faults, several elections, a log cut back partway through a term, a snapshot install and a restart each happened at least once.
 - Once faults stop, it checks for exactly one leader and the same state on every node.
@@ -65,7 +66,7 @@ The script builds the node, runs `maelstrom test -w lin-kv`, and prints the verd
 
 Maelstrom's exit codes are returned: 0 valid, 1 invalid, 2 unknown, and 3 when the run couldn't happen (for example, no Java, no Maelstrom, a failed build, or another run is already in progress). With `--test-count N`, the code reports the tests as a whole, while the script's detailed report covers the last test run.
 
-A valid run ends with `:valid? true` and `Everything looks good!`. Some operations fail by design from L4: a node that doesn't lead answers `11` (`temporarily-unavailable`), most `cas` requests get `22`, and a key not yet written gives `20` ([DESIGN.md](DESIGN.md), Client requests). 
+A valid run ends with `:valid? true` and `Everything looks good!`. Some operations fail by design from L4: a node that has heard no leader answers `11` (`temporarily-unavailable`), most `cas` requests get `22`, a key not yet written gives `20`, and a request forwarded across a change of term gets `13`, which Maelstrom records as `:info` for a write or cas and `:fail` for a read, since it treats reads as idempotent ([DESIGN.md](DESIGN.md), Client requests).
 
 Maelstrom gives the node no data-directory argument. Each node therefore makes a `raftkv-<id>-<seed>` folder in `/tmp`; the script deletes old `raftkv-*` folders before each run.
 

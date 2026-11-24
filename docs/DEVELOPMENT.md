@@ -10,7 +10,7 @@ How raftkv is built: the order of the steps, the Claude skills made along the wa
 - [x] L3: log replication
 - [x] L4: committing and answering clients
 - [x] L5: the on-disk log, and restarts in the simulation
-- [ ] L6: snapshots
+- [ ] L6: forwarding to the leader (done) and snapshots
 - [ ] L7: faster reads through a read index
 
 Optional: pre-vote, membership changes, and Chained Raft compared with this one.
@@ -27,7 +27,7 @@ The steps follow Maelstrom's order, as in [PLAN.md](../PLAN.md). Each step has i
 | L3 | Replication (4), without the commit index, which comes with 5, and `Propose` in the core, called only by the simulation. Clients still reach each node's own map | Log Matching holds in the simulation with lost, duplicated and delayed messages |
 | L4 | Commit and answers (5, 6) | Figure 8's test passes, the simulation's checks hold, and the chapter's last run (`--concurrency 4n --rate 30 --time-limit 60 --nemesis partition --nemesis-interval 10 --test-count 10`) passes on 3 and 5 nodes |
 | L5 | The on-disk log, its failing-file tests, and restarts in the simulation | The disk tests pass, and the simulation's crashes and restarts never break a check |
-| L6 | Snapshots (8) | The simulation installs snapshots under faults, and the L4 run passes with N = 100 |
+| L6 | Forwarding to the leader (6) and snapshots (8) | The simulation installs snapshots under faults, the L4 run passes with N = 100 on 3 and 5 nodes, and `11` comes only from a node that knows no leader or from a replaced entry |
 | L7 | Faster reads (9), with the read switch | The simulation's read check holds with pauses, the L4 run passes with both switches, and Maelstrom's latency graphs are compared |
 | Optional | Pre-vote, membership changes, Chained Raft compared with this one | |
 

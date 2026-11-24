@@ -10,7 +10,7 @@
 **Output:** none: the loop runs on a thread of its own until `inputs` closes, once stdin has closed ([1. Node startup](1-node-startup.md), step 6), or until the node exits, when Maelstrom kills it at the end of a test, a save fails (step 4), or a message from another node or a send can only be a bug (steps 1 and 5).
 
 **Calls:**
-- [6. Client request](6-client-request.md), at steps 1 and 2 for each client request, at step 6 for each applied entry, and at step 1 when `inputs` closes
+- [6. Client request](6-client-request.md), at steps 1 and 2 for each client request, at step 6 for each applied entry and, once they are applied, when the core's term changed, and at step 1 when `inputs` closes
 - [7. Apply to the map](7-apply.md), at step 6
 - [8. Snapshots](8-snapshots.md), at step 7, and at steps 3 and 6 when the core installed a snapshot sent by the leader
 - [9. Faster reads](9-faster-reads.md), at step 1 for a read when the read index switch is on, and at step 6 to answer reads
@@ -26,13 +26,14 @@ function run_node_loop(core, map, disk, inputs, runtime):
     enter the runtime's tokio context
     next_tick = now() + tick_interval
     waiting_clients = empty
+    waiting_forwards = empty
     read_requests = empty
 
     loop:
         // 1. Take the next input, one at a time
         message = inputs.recv_timeout(next_tick - now())
         if message is Disconnected:
-            answer_clients_when_inputs_close(waiting_clients)             // calls 6
+            answer_clients_when_inputs_close(waiting_clients, waiting_forwards)   // calls 6
             return
         if message is Timeout:
             input = Tick
@@ -53,9 +54,10 @@ function run_node_loop(core, map, disk, inputs, runtime):
                 input = Propose(command)
 
         // 2. Step the core
+        term_before = core.term
         output = core.step(input)
         if input is Propose:
-            note_or_refuse(message, output.proposed, core, waiting_clients)   // calls 6
+            note_or_refuse(message, output, waiting_clients, waiting_forwards)   // calls 6
 
         // 3. Save, then sync
         if output.save is not none or output.entries is not empty:
@@ -80,20 +82,22 @@ function run_node_loop(core, map, disk, inputs, runtime):
 
         // 6. Apply, in log order
         if output.install is not none:
-            map = load_installed_snapshot(output.install, waiting_clients)   // calls 8
+            map = load_installed_snapshot(output.install, waiting_clients, waiting_forwards)   // calls 8
         for entry in output.committed:
             result = apply_to_map(map, entry)                             // calls 7
-            answer_waiting_client(entry, result, waiting_clients)         // calls 6
+            answer_waiting_client(entry, result, waiting_clients, waiting_forwards, me)   // calls 6
         answer_reads(output, map, read_requests)                          // calls 9
+        if core.term != term_before:
+            answer_forwards_when_term_changes(waiting_forwards)           // calls 6
 
         // 7. Take a snapshot
         if core.log_length() > snapshot_threshold:
             take_snapshot(core, map, disk)                                // calls 8
 ```
 
-`core.step` sends each input to its protocol: a `Tick` to [4. Replication](4-replication.md), step 1, when leading, otherwise to [3. Election](3-election.md), step 1; `RequestVote` and `VoteReply` to 3; `AppendEntries` and `AppendReply` to 4; `InstallSnapshot` to [8. Snapshots](8-snapshots.md); `Compacted` to 8; `Propose` to the leader's log (none when not leading); `Read` to [9. Faster reads](9-faster-reads.md).
+`core.step` sends each input to its protocol: a `Tick` to [4. Replication](4-replication.md), step 1, when leading, otherwise to [3. Election](3-election.md), step 1; `RequestVote` and `VoteReply` to 3; `AppendEntries` and `AppendReply` to 4; `InstallSnapshot` to [8. Snapshots](8-snapshots.md); `Compacted` to 8; `Propose` to the leader's log, or as a `Forward` to the leader it knows when following; `Forward` to [6. Client request](6-client-request.md), step 4; `Read` to [9. Faster reads](9-faster-reads.md).
 
-`output.proposed` is the index and term of the entry a proposal appended, or none when the core doesn't lead. `output.install` is a snapshot from the leader that the core installed, saved before anything is sent, loaded into the map before any later entry is applied. `disk.save` appends a term-and-vote record if they changed, then the new entries, which replace any entries from their index on when the log is replayed (DESIGN, On-disk format). Under Maelstrom, `tick_interval` is 50 ms and `snapshot_threshold` 100 entries (DESIGN, Time and randomness).
+`output.proposed` is the index and term of the entry a proposal appended, or none when the core doesn't lead. `output.forwarded` is the id a proposal was forwarded under, or none, and both are none when no leader is known. `output.install` is a snapshot from the leader that the core installed, saved before anything is sent, loaded into the map before any later entry is applied. `disk.save` appends a term-and-vote record if they changed, then the new entries, which replace any entries from their index on when the log is replayed (DESIGN, On-disk format). Under Maelstrom, `tick_interval` is 50 ms and `snapshot_threshold` 100 entries (DESIGN, Time and randomness).
 
 Sending goes through `maelstrom-node` (DESIGN, Maelstrom I/O). Entering the runtime's context once (tokio's `Handle::enter`) lets this thread call `send_async`, which spawns the send on the runtime. Raft's messages go one way with `send_async`, never `reply`: the runtime takes any message carrying `in_reply_to` as the answer to one of its own calls and drops it. Answers to clients (`reply` in [6. Client request](6-client-request.md) and [9. Faster reads](9-faster-reads.md)) do use the runtime's `reply`, spawned the same way. The saves and syncs of step 3 block only this thread, never the runtime's tasks, and every send of a step is spawned after its sync returns.
 

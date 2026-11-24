@@ -51,7 +51,7 @@ For each claim:
 
 1. Find its entry in `notes/SOURCES.md`, then the saved file in `notes/sources/`. Read the cited lines in that file, not the quote in the notes.
 2. Compare them with everything the claim says. A quote that exists isn't enough: the source must say it explicitly. A claim that names three projects needs all three.
-3. For a run or a measurement, read the store or output it names, if you can reach it.
+3. For a run or a measurement, read the store or output it names, if you can reach it. `scripts/lin-kv.sh` keeps its runs in WSL, under `~/.cache/raftkv-maelstrom/store/lin-kv/` (the repo's own `store/` holds only runs started by hand), and `notes/sources/runs/` keeps the counts the notes cite.
 4. Give a verdict, in the notes' words: Confirmed, Partly (say which part holds), Wrong, or Not found (no entry, no saved file, or not in the cited lines; say where you looked).
 
 A claim about the present, such as "the latest release" or "the most used", can go stale on its own, so it needs a date in the claim or its entry. Without one it's Partly.
@@ -66,7 +66,7 @@ The formatter and clippy have already judged layout and the lints set in the roo
 
 ## Non-goals, assumptions and later versions
 
-DESIGN.md lists non-goals, assumptions and later versions. The user chose to leave these out, so don't raise anything they cover as a problem: no pre-vote, no membership changes, no forwarding to the leader, no duplicate detection. Watch for look-alikes: a follower refusing a client is the design, but a follower refusing with a definite error after it proposed something breaks Maelstrom's rule on definite errors.
+DESIGN.md lists non-goals, assumptions and later versions. The user chose to leave these out, so don't raise anything they cover as a problem: no pre-vote, no membership changes, no duplicate detection of client retries (the paper's serial numbers). Followers forward a client's request to the leader since L6, and refuse with `11` only when they know no leader. Watch for look-alikes: a node refusing with a definite error after it proposed or forwarded something breaks Maelstrom's rule on definite errors.
 
 ## Report
 

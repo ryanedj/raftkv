@@ -1,5 +1,7 @@
 // Maelstrom's lin-kv bodies, Raft's between nodes, and exchanges through the binary.
 
+use std::time::Duration;
+
 use maelstrom::protocol::Message;
 use node::wire::{Answer, Command};
 use raft::{AppendOutcome, Entry, Payload};
@@ -102,7 +104,7 @@ fn answers_have_maelstroms_shape() {
 
 #[test]
 fn raft_messages_have_their_wire_shape() {
-    let shapes: [(raft::Message<Command>, Value); 5] = [
+    let shapes: [(raft::Message<Command>, Value); 7] = [
         (
             raft::Message::RequestVote {
                 term: 2,
@@ -159,10 +161,40 @@ fn raft_messages_have_their_wire_shape() {
                 term: 2,
                 outcome: AppendOutcome::Refused {
                     previous_index: 3,
-                    last_index: 1,
+                    hint_index: 1,
+                    hint_term: 1,
                 },
             },
-            json!({"type": "append_reply", "term": 2, "outcome": {"refused": {"previous_index": 3, "last_index": 1}}}),
+            json!({"type": "append_reply", "term": 2, "outcome": {"refused": {"previous_index": 3, "hint_index": 1, "hint_term": 1}}}),
+        ),
+        (
+            raft::Message::Forward {
+                term: 2,
+                id: 9,
+                command: Command::Read { key: json!(1) },
+            },
+            json!({"type": "forward", "term": 2, "id": 9, "command": {"type": "read", "key": 1}}),
+        ),
+        (
+            raft::Message::AppendEntries {
+                term: 2,
+                leader: "n1".to_string(),
+                previous_index: 0,
+                previous_term: 0,
+                entries: vec![Entry {
+                    index: 1,
+                    term: 2,
+                    payload: Payload::Forwarded {
+                        from: "n2".to_string(),
+                        id: 9,
+                        command: Command::Read { key: json!(1) },
+                    },
+                }],
+                leader_commit: 0,
+            },
+            json!({"type": "append_entries", "term": 2, "leader": "n1", "previous_index": 0, "previous_term": 0, "leader_commit": 0, "entries": [
+                {"index": 1, "term": 2, "payload": {"forwarded": {"from": "n2", "id": 9, "command": {"type": "read", "key": 1}}}},
+            ]}),
         ),
     ];
     for (message, shape) in shapes {
@@ -269,26 +301,234 @@ fn ack_from_n1(term: u64, match_index: u64) -> Value {
 }
 
 #[test]
-fn a_node_that_doesnt_lead_refuses_with_11_naming_the_leader_it_heard() {
+fn a_node_that_knows_no_leader_refuses_with_11() {
     let mut node = RunningNode::start_in_cluster(&CLUSTER);
 
-    let before = node.request(2, json!({"type": "read", "key": 1}));
-    assert_eq!(before["code"], 11);
-    assert!(
-        before["text"]
-            .as_str()
-            .is_some_and(|text| text.ends_with("none"))
+    let refusal = node.request(2, json!({"type": "read", "key": 1}));
+
+    assert_eq!(refusal["code"], 11);
+    assert_eq!(refusal["text"], "no leader known");
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+/// The node hears n1 lead term 1, which restarts its election timer, then gets a client's
+/// request: returns the id it forwarded the command to n1 under.
+fn forward_to_n1(node: &mut RunningNode, msg_id: u64, body: Value) -> u64 {
+    node.send(append_from_n1(1, 0, json!([]), 0));
+    assert_eq!(
+        node.receive().pointer("/body/type"),
+        Some(&json!("append_reply"))
+    );
+    node.send(client_request(msg_id, body.clone()));
+    let sent =
+        node.receive_until(|message| message.pointer("/body/type") == Some(&json!("forward")));
+    assert_eq!(sent.pointer("/dest"), Some(&json!("n1")));
+    assert_eq!(sent.pointer("/body/term"), Some(&json!(1)));
+    assert_eq!(sent.pointer("/body/command"), Some(&body));
+    sent.pointer("/body/id")
+        .and_then(Value::as_u64)
+        .expect("a forward has an id")
+}
+
+fn forward_a_read_to_n1(node: &mut RunningNode, msg_id: u64) -> u64 {
+    forward_to_n1(node, msg_id, json!({"type": "read", "key": 1}))
+}
+
+#[test]
+fn a_follower_forwards_a_request_and_answers_when_the_entry_with_its_id_applies() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    let id = forward_a_read_to_n1(&mut node, 2);
+
+    node.send(append_from_n1(
+        1,
+        0,
+        json!([{"index": 1, "term": 1, "payload": {"forwarded": {"from": "n0", "id": id,
+            "command": {"type": "read", "key": 1}}}}]),
+        1,
+    ));
+
+    // The key was never written: the answer comes from this node's own map
+    assert_eq!(node.receive_reply_to(2)["code"], 20);
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn an_entry_forwarded_by_another_node_is_applied_but_doesnt_answer_this_nodes_client() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    let id = forward_a_read_to_n1(&mut node, 2);
+
+    // n2 forwarded a write under the same id, which only its own node may answer for
+    node.send(append_from_n1(
+        1,
+        0,
+        json!([{"index": 1, "term": 1, "payload": {"forwarded": {"from": "n2", "id": id,
+            "command": {"type": "write", "key": 1, "value": 3}}}}]),
+        1,
+    ));
+    assert_eq!(
+        node.receive().pointer("/body/type"),
+        Some(&json!("append_reply"))
+    );
+    node.send(append_from_n1(
+        1,
+        1,
+        json!([{"index": 2, "term": 1, "payload": {"forwarded": {"from": "n0", "id": id,
+            "command": {"type": "read", "key": 1}}}}]),
+        2,
+    ));
+
+    // The first answer to the client is the read of what n2's write stored
+    let answer = node.receive_reply_to(2);
+    assert_eq!(answer["type"], "read_ok");
+    assert_eq!(answer["value"], 3);
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_forward_never_appended_waits_through_the_leaders_heartbeats_and_gets_13_at_a_new_term() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    forward_a_read_to_n1(&mut node, 2);
+
+    // n1 still leads term 1 and never appends it: no answer yet
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(200));
+        node.send(append_from_n1(1, 0, json!([]), 0));
+        assert_eq!(
+            node.receive().pointer("/body/type"),
+            Some(&json!("append_reply"))
+        );
+    }
+    node.send(append_from_n1(2, 0, json!([]), 0));
+
+    let answer = node.receive_reply_to(2);
+    assert_eq!(answer["code"], 13);
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_forward_still_waiting_when_stdin_closes_gets_13() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    forward_a_read_to_n1(&mut node, 2);
+
+    let (status, rest) = node.stop();
+
+    assert!(status.success());
+    // Nothing answered it before: its forward got no reply, and no term changed
+    let answers: Vec<&Value> = rest
+        .iter()
+        .filter(|line| line["body"]["in_reply_to"] == 2)
+        .collect();
+    assert_eq!(answers.len(), 1, "got {answers:?}");
+    assert_eq!(answers[0]["body"]["code"], 13);
+}
+
+#[test]
+fn forwarded_writes_and_cas_are_answered_with_their_results() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    let write = forward_to_n1(&mut node, 2, json!({"type": "write", "key": 1, "value": 3}));
+    let swap = forward_to_n1(
+        &mut node,
+        3,
+        json!({"type": "cas", "key": 1, "from": 3, "to": 4}),
+    );
+    let mismatch = forward_to_n1(
+        &mut node,
+        4,
+        json!({"type": "cas", "key": 1, "from": 9, "to": 1}),
     );
 
-    node.send(append_from_n1(1, 0, json!([]), 0));
-    assert_eq!(node.receive()["body"]["type"], "append_reply");
-    let after = node.request(3, json!({"type": "read", "key": 1}));
-    assert_eq!(after["code"], 11);
+    let entry = |index: u64, id: u64, command: Value| {
+        json!({"index": index, "term": 1,
+               "payload": {"forwarded": {"from": "n0", "id": id, "command": command}}})
+    };
+    node.send(append_from_n1(
+        1,
+        0,
+        json!([
+            entry(1, write, json!({"type": "write", "key": 1, "value": 3})),
+            entry(
+                2,
+                swap,
+                json!({"type": "cas", "key": 1, "from": 3, "to": 4})
+            ),
+            entry(
+                3,
+                mismatch,
+                json!({"type": "cas", "key": 1, "from": 9, "to": 1})
+            ),
+        ]),
+        3,
+    ));
+
+    // Each answer is sent from a task of its own, so they can arrive in any order
+    let mut answers = std::collections::BTreeMap::new();
+    while answers.len() < 3 {
+        let answer = node.receive_until(|message| {
+            matches!(
+                message.pointer("/body/in_reply_to").and_then(Value::as_u64),
+                Some(2..=4)
+            )
+        });
+        let msg_id = answer["body"]["in_reply_to"].as_u64().expect("a msg_id");
+        answers.insert(msg_id, answer["body"].clone());
+    }
+    assert_eq!(answers[&2]["type"], "write_ok");
+    assert_eq!(answers[&3]["type"], "cas_ok");
+    assert_eq!(answers[&4]["code"], 22);
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_forward_committed_by_the_message_that_changes_the_term_gets_its_result() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    let id = forward_a_read_to_n1(&mut node, 2);
+
+    // Term 2's leader tells it the forward, appended in term 1, is committed
+    node.send(json!({"src": "n1", "dest": "n0", "body": {
+        "type": "append_entries", "term": 2, "leader": "n1", "previous_index": 0,
+        "previous_term": 0, "leader_commit": 1,
+        "entries": [{"index": 1, "term": 1, "payload": {"forwarded": {"from": "n0", "id": id,
+            "command": {"type": "read", "key": 1}}}}],
+    }}));
+
+    // Its result, the unwritten key's error, not the 13 of a term change
+    assert_eq!(node.receive_reply_to(2)["code"], 20);
+    let (status, rest) = node.stop();
+    assert!(status.success());
     assert!(
-        after["text"]
-            .as_str()
-            .is_some_and(|text| text.ends_with("n1"))
+        rest.iter().all(|line| line["body"]["in_reply_to"] != 2),
+        "answered twice: {rest:?}"
     );
+}
+
+#[test]
+fn a_leader_appends_a_followers_forward_and_replicates_it() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    node.elect_among_three();
+
+    node.send(from_peer(
+        "n1",
+        json!({"type": "forward", "term": 1, "id": 5,
+               "command": {"type": "write", "key": 1, "value": 3}}),
+    ));
+
+    let sent = node.receive_until(|message| {
+        message
+            .pointer("/body/entries")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry.pointer("/payload/forwarded/id") == Some(&json!(5))
+                        && entry.pointer("/payload/forwarded/from") == Some(&json!("n1"))
+                })
+            })
+    });
+    assert_eq!(sent["body"]["type"], "append_entries");
     let (status, _) = node.stop();
     assert!(status.success());
 }

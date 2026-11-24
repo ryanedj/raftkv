@@ -29,6 +29,12 @@ pub struct Entry<C> {
 pub enum Payload<C> {
     NoOp,
     Command(C),
+    /// A command a follower forwarded, with the id the follower finds its client by.
+    Forwarded {
+        from: NodeId,
+        id: u64,
+        command: C,
+    },
 }
 
 /// Between nodes, as a Maelstrom body.
@@ -57,6 +63,12 @@ pub enum Message<C> {
         term: Term,
         outcome: AppendOutcome,
     },
+    /// A follower's client request, for the leader of `term` to append.
+    Forward {
+        term: Term,
+        id: u64,
+        command: C,
+    },
 }
 
 /// What a follower did with an "AppendEntries".
@@ -66,9 +78,12 @@ pub enum AppendOutcome {
     Accepted {
         match_index: Index,
     },
+    /// The hint: the follower's last entry at or before the request's previous one whose term
+    /// is no greater than the leader's there, and that term.
     Refused {
         previous_index: Index,
-        last_index: Index,
+        hint_index: Index,
+        hint_term: Term,
     },
 }
 
@@ -96,6 +111,8 @@ pub struct Output<C> {
     pub committed: Vec<Entry<C>>,
     /// The index and term of the entry a proposal appended, none when not leading.
     pub proposed: Option<(Index, Term)>,
+    /// The id a proposal was forwarded under, none when it wasn't forwarded.
+    pub forwarded: Option<u64>,
 }
 
 impl<C> Default for Output<C> {
@@ -106,6 +123,7 @@ impl<C> Default for Output<C> {
             send: Vec::new(),
             committed: Vec::new(),
             proposed: None,
+            forwarded: None,
         }
     }
 }

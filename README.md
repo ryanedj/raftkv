@@ -4,7 +4,7 @@ A key-value store replicated with Raft, in Rust, and checked for linearizability
 
 This project was created as a learning exercise and is not intended for production use.
 
-**Status:** L5, the on-disk log, is done. Snapshots (L6) and faster reads (L7) remain.
+**Status:** the first half of L6, followers forward client requests to the leader, is done. Snapshots and faster reads (L7) remain.
 
 ## How it works
 
@@ -55,7 +55,7 @@ Maelstrom can partition the network. Its checker then tests whether the clients'
 
 - **The Raft core** (`raft/`) is a pure, deterministic state machine. `step(input)` takes a tick, a message or a client command, and returns what to save, send and apply. It has no I/O, clock or thread access; it is `#![no_std]`, uses ticks for time and receives a seeded random generator. Given the same initial state, seed and sequence of inputs, it produces the same outputs, so the simulation can replay a run.
 - **The node** (`node/`) handles Maelstrom's messages, the timer, the key-value map and the on-disk log. It gives the core one input at a time, saves and syncs the output, then sends messages and applies committed entries.
-- A follower refuses a client's request and names the leader it last heard from, rather than forwarding it.
+- A follower forwards a client's request to the leader it last heard from, and answers the client once it has applied the entry.
 
 The design and the reasons for each choice are in [docs/DESIGN.md](docs/DESIGN.md). Each protocol has a sequence diagram and pseudocode in [docs/protocols/](docs/protocols/).
 
@@ -122,4 +122,4 @@ The first command runs a short single-node workload; the second runs three nodes
 
 ## Development
 
-The project is built in stages L0 to L7. The design (L0), single-node store (L1), election (L2), replication (L3), commit and client answers (L4), and on-disk log (L5) are done. Snapshots (L6) and faster reads through a read index (L7) remain. The roadmap, Claude skills, commit conventions and CI workflow are in [DEVELOPMENT.md](docs/DEVELOPMENT.md).
+The project is built in stages L0 to L7. The design (L0), single-node store (L1), election (L2), replication (L3), commit and client answers (L4), and on-disk log (L5) are done, and so is forwarding to the leader, the first half of L6. Snapshots and faster reads through a read index (L7) remain. The roadmap, Claude skills, commit conventions and CI workflow are in [DEVELOPMENT.md](docs/DEVELOPMENT.md).

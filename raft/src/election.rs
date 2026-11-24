@@ -17,6 +17,7 @@ impl<C: Clone> Core<C> {
 
     pub(crate) fn become_leader(&mut self, output: &mut Output<C>) {
         self.role = Role::Leader;
+        self.placed_forwards.clear();
         let (last_index, _) = self.last_entry();
         for peer in &self.peers {
             self.next_index.insert(peer.clone(), last_index + 1);
