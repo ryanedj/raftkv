@@ -46,7 +46,7 @@ function NodeHandler.process(runtime, message):
         // 2. Load what was saved
         saved = disk.read_all()
         if saved is Nothing:
-            saved = (term: 0, vote: none, snapshot: empty_snapshot, log: empty)
+            saved = (term: 0, vote: none, snapshot: none, log: empty)
 
         // 3. Fail: no init_ok, the node exits
         if saved is Damaged:
@@ -69,7 +69,7 @@ function NodeHandler.process(runtime, message):
     return Ok
 ```
 
-`empty_snapshot` is an empty map, with `last_index` and `last_term` both 0. The core keeps the snapshot so that, as leader, it can send it to a follower behind it ([8. Snapshots](8-snapshots.md), step 3). `disk.read_all` reads the snapshot file, then replays the log (DESIGN, On-disk format): the last term-and-vote record wins, an entry replaces every entry from its index on, entries the snapshot covers are skipped, and a cut or damaged last record is dropped, since it was never fully synced. A record whose checksum fails with bytes after it, a record that isn't readable, or a snapshot file that doesn't read back, is `Damaged`. A length running past the end of the file is a cut record wherever it sits, and is dropped with everything after it
+With no snapshot, `map_from_snapshot` gives an empty map and the core counts its `last_index` and `last_term` as 0. The core keeps the snapshot so that, as leader, it can send it to a follower behind it ([8. Snapshots](8-snapshots.md), step 3). `disk.read_all` reads the snapshot file, then replays the log (DESIGN, On-disk format): the last term-and-vote record wins, an entry replaces every entry from its index on, entries the snapshot covers are skipped, and a cut or damaged last record is dropped, since it was never fully synced. A record whose checksum fails with bytes after it, a record that isn't readable, or a snapshot file that doesn't read back, is `Damaged`. A length running past the end of the file is a cut record wherever it sits, and is dropped with everything after it
 
 The runtime sends `init_ok` after the handler returns, and none when it returns an error that isn't an RPC error; `run` then ends with that error (DESIGN, Maelstrom I/O). A message that arrives before step 4 has run (another node may start sending while this one loads) is dropped, as a lost message, which Raft tolerates. The channel is a std channel: sending into it never waits, so the runtime's tasks never block. A send fails only once the loop has stopped, which a panic would do, the handler's error then ends the runtime, so the node exits rather than read messages it never answers (DESIGN, Assumptions: a node follows the protocol or stops).
 

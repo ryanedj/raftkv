@@ -12,5 +12,6 @@ mod types;
 
 pub use step::{Config, Core};
 pub use types::{
-    AppendOutcome, Entry, Index, Input, Message, NodeId, Output, Payload, Role, Save, Term, Ticks,
+    AppendOutcome, Entry, Index, Input, Message, NodeId, Output, Payload, Role, Save, Snapshot,
+    Term, Ticks,
 };

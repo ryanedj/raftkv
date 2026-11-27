@@ -101,14 +101,19 @@ impl RunningNode {
 
     /// Waits for the node's stderr line saying it leads, and returns it.
     pub fn wait_for_leader(&self) -> String {
+        self.wait_for_error_line("Leader in term")
+    }
+
+    /// Waits up to 10 s for a line of the node's stderr that starts so, and returns it.
+    pub fn wait_for_error_line(&self, start: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let line = self
                 .errors
                 .recv_timeout(left)
-                .expect("the node leads within 10 s");
-            if line.starts_with("Leader in term") {
+                .unwrap_or_else(|_| panic!("no stderr line starting {start:?} within 10 s"));
+            if line.starts_with(start) {
                 return line;
             }
         }

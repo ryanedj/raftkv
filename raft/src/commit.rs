@@ -2,11 +2,11 @@
 
 use alloc::vec::Vec;
 
-use crate::step::{Core, position};
+use crate::step::Core;
 use crate::types::Output;
 
-impl<C: Clone> Core<C> {
-    pub(crate) fn advance_commit_index(&mut self, output: &mut Output<C>) {
+impl<C: Clone, S: Clone> Core<C, S> {
+    pub(crate) fn advance_commit_index(&mut self, output: &mut Output<C, S>) {
         // 1. The highest index held by a majority, the leader included
         let (last_index, _) = self.last_entry();
         let mut held: Vec<_> = self
@@ -28,7 +28,7 @@ impl<C: Clone> Core<C> {
         // 3. Everything up to it is committed
         let committed = self
             .log
-            .get(position(self.commit_index + 1)..=position(majority_index))
+            .get(self.position(self.commit_index + 1)..=self.position(majority_index))
             .unwrap_or_default();
         output.committed.extend_from_slice(committed);
         self.commit_index = majority_index;

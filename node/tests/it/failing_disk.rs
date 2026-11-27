@@ -30,6 +30,23 @@ fn a_failed_append_of_a_vote_exits_without_the_vote_reply() {
 }
 
 #[test]
+fn a_failed_rename_of_an_installed_snapshot_exits_without_the_append_reply() {
+    let mut node = start_failing("disk-rename=return");
+    node.send(json!({"src": "n1", "dest": "n0", "body": {
+        "type": "install_snapshot", "term": 1, "leader": "n1",
+        "snapshot": {"last_index": 3, "last_term": 1, "data": [[1, 2]]},
+    }}));
+
+    let (status, errors, sent) = node.wait_for_exit_and_sent();
+    assert_eq!(status.code(), Some(1));
+    assert!(
+        errors.iter().any(|line| line.contains("disk-rename")),
+        "got {errors:?}"
+    );
+    assert!(sent.is_empty(), "sent {sent:?}");
+}
+
+#[test]
 fn a_failed_sync_of_an_entry_exits_without_the_append_reply() {
     let mut node = start_failing("disk-sync=return");
     node.send(json!({"src": "n1", "dest": "n0", "body": {

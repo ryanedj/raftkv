@@ -3,11 +3,12 @@
 use std::time::Duration;
 
 use maelstrom::protocol::Message;
+use node::map::Pairs;
 use node::wire::{Answer, Command};
 use raft::{AppendOutcome, Entry, Payload};
 use serde_json::{Value, json};
 
-use crate::common::{RunningNode, client_request};
+use crate::common::{RunningNode, client_request, fresh_folder, init};
 
 const CLUSTER: [&str; 3] = ["n0", "n1", "n2"];
 
@@ -104,7 +105,7 @@ fn answers_have_maelstroms_shape() {
 
 #[test]
 fn raft_messages_have_their_wire_shape() {
-    let shapes: [(raft::Message<Command>, Value); 7] = [
+    let shapes: [(raft::Message<Command, Pairs>, Value); 8] = [
         (
             raft::Message::RequestVote {
                 term: 2,
@@ -196,11 +197,25 @@ fn raft_messages_have_their_wire_shape() {
                 {"index": 1, "term": 2, "payload": {"forwarded": {"from": "n2", "id": 9, "command": {"type": "read", "key": 1}}}},
             ]}),
         ),
+        (
+            raft::Message::InstallSnapshot {
+                term: 2,
+                leader: "n1".to_string(),
+                snapshot: raft::Snapshot {
+                    last_index: 5,
+                    last_term: 1,
+                    data: vec![(json!(1), json!(2)), (json!("k"), json!([3]))],
+                },
+            },
+            json!({"type": "install_snapshot", "term": 2, "leader": "n1", "snapshot": {
+                "last_index": 5, "last_term": 1, "data": [[1, 2], ["k", [3]]],
+            }}),
+        ),
     ];
     for (message, shape) in shapes {
         assert_eq!(serde_json::to_value(&message).expect("serializes"), shape);
         assert_eq!(
-            serde_json::from_value::<raft::Message<Command>>(shape).expect("parses"),
+            serde_json::from_value::<raft::Message<Command, Pairs>>(shape).expect("parses"),
             message
         );
     }
@@ -690,4 +705,104 @@ fn a_whole_exchange_through_the_binary() {
     let (status, rest) = node.stop();
     assert!(status.success());
     assert!(rest.is_empty(), "unexpected lines: {rest:?}");
+}
+
+// 8. Snapshots
+
+fn install_snapshot_from_n1(term: u64, last_index: u64, last_term: u64, data: Value) -> Value {
+    from_peer(
+        "n1",
+        json!({"type": "install_snapshot", "term": term, "leader": "n1",
+               "snapshot": {"last_index": last_index, "last_term": last_term, "data": data}}),
+    )
+}
+
+#[test]
+fn an_installed_snapshot_is_acknowledged_loaded_and_answers_a_waiting_forward_13() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    forward_a_read_to_n1(&mut node, 2);
+
+    node.send(install_snapshot_from_n1(1, 3, 1, json!([[1, 9]])));
+
+    // Step 5 sends first, step 6 answers: the node can't tell what the snapshot covers
+    node.receive_until(|message| {
+        message.pointer("/body/outcome/accepted/match_index") == Some(&json!(3))
+    });
+    assert_eq!(node.receive_reply_to(2)["code"], 13);
+
+    // The map holds the snapshot's pairs: a read forwarded now sees them once its entry applies
+    node.send(client_request(3, json!({"type": "read", "key": 1})));
+    let forward =
+        node.receive_until(|message| message.pointer("/body/type") == Some(&json!("forward")));
+    let id = forward.pointer("/body/id").and_then(Value::as_u64);
+    node.send(append_from_n1(
+        1,
+        3,
+        json!([{"index": 4, "term": 1, "payload": {"forwarded": {"from": "n0", "id": id,
+            "command": {"type": "read", "key": 1}}}}]),
+        4,
+    ));
+    let read = node.receive_reply_to(3);
+    assert_eq!(read["type"], "read_ok");
+    assert_eq!(read["value"], 9);
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_node_whose_log_a_snapshot_emptied_logs_the_snapshots_index_as_its_last() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    node.send(install_snapshot_from_n1(1, 3, 1, json!([[1, 9]])));
+    node.wait_for_error_line("Follower in term 1, last index 3");
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_client_waiting_at_an_index_a_snapshot_covers_gets_13() {
+    let mut node = RunningNode::start_in_cluster(&CLUSTER);
+    node.elect_among_three();
+    node.send(client_request(
+        2,
+        json!({"type": "write", "key": 1, "value": 3}),
+    ));
+    node.receive_entry_sent(2, 1);
+
+    // n1 leads term 2 and sends its snapshot, which covers the index the write was proposed at
+    node.send(install_snapshot_from_n1(2, 5, 2, json!([[1, 4]])));
+
+    assert_eq!(node.receive_reply_to(2)["code"], 13);
+    let (status, _) = node.stop();
+    assert!(status.success());
+}
+
+#[test]
+fn a_leader_with_a_long_uncommitted_log_takes_no_snapshot_until_something_commits() {
+    let folder = fresh_folder();
+    let mut node = RunningNode::spawn(Some(&folder), &fresh_folder(), None);
+    node.send(init(1, &CLUSTER));
+    assert_eq!(node.receive()["body"]["type"], "init_ok");
+    node.elect_among_three();
+
+    // More entries than a snapshot's threshold, none acknowledged
+    for msg_id in 2..=106 {
+        node.send(client_request(
+            msg_id,
+            json!({"type": "write", "key": msg_id, "value": 1}),
+        ));
+    }
+    node.receive_entry_sent(106, 1);
+    // The loop is in order: this answer means the 106th entry's step is over
+    node.send(from_peer(
+        "n2",
+        json!({"type": "request_vote", "term": 1, "candidate": "n2", "last_index": 0, "last_term": 0}),
+    ));
+    node.receive_until(|message| message.pointer("/body/type") == Some(&json!("vote_reply")));
+    assert!(!folder.join("snapshot").exists());
+
+    // Once they commit, it takes one
+    node.send(ack_from_n1(1, 106));
+    node.wait_for_error_line("took a snapshot through index 106");
+    let (status, _) = node.stop();
+    assert!(status.success());
 }

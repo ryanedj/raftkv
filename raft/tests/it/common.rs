@@ -2,13 +2,15 @@
 
 use raft::{AppendOutcome, Index, Save, Term, Ticks};
 
-pub type Config = raft::Config<u64>;
-pub type Core = raft::Core<u64>;
+// A snapshot's data is the commands applied, in order
+pub type Config = raft::Config<u64, Vec<u64>>;
+pub type Core = raft::Core<u64, Vec<u64>>;
 pub type Entry = raft::Entry<u64>;
-pub type Input = raft::Input<u64>;
-pub type Message = raft::Message<u64>;
-pub type Output = raft::Output<u64>;
+pub type Input = raft::Input<u64, Vec<u64>>;
+pub type Message = raft::Message<u64, Vec<u64>>;
+pub type Output = raft::Output<u64, Vec<u64>>;
 pub type Payload = raft::Payload<u64>;
+pub type Snapshot = raft::Snapshot<Vec<u64>>;
 
 pub const E: Ticks = 10;
 pub const H: Ticks = 3;
@@ -22,6 +24,7 @@ pub fn config(me: &str, peers: &[&str]) -> Config {
         heartbeat_interval: H,
         term: 0,
         vote: None,
+        snapshot: None,
         log: Vec::new(),
     }
 }

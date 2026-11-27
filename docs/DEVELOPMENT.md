@@ -10,7 +10,7 @@ How raftkv is built: the order of the steps, the Claude skills made along the wa
 - [x] L3: log replication
 - [x] L4: committing and answering clients
 - [x] L5: the on-disk log, and restarts in the simulation
-- [ ] L6: forwarding to the leader (done) and snapshots
+- [x] L6: forwarding to the leader, and snapshots
 - [ ] L7: faster reads through a read index
 
 Optional: pre-vote, membership changes, and Chained Raft compared with this one.

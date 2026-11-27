@@ -11,7 +11,7 @@ and the core's state: `term` and `vote` (saved), `role`, `election_elapsed` and 
 
 **Calls:**
 - [4. Replication](4-replication.md), at step 5, as soon as the candidate becomes leader
-- [9. Faster reads](9-faster-reads.md), at step 3, when a leader becomes a follower (its waiting reads are refused)
+- [9. Faster reads](9-faster-reads.md), at step 1 and step 3, whenever the term changes (the reads a node sent to its leader are refused), and at step 3 when a leader becomes a follower (its waiting reads are refused)
 
 **Called by:**
 - [2. Node loop](2-node-loop.md), at step 2, for each tick, `RequestVote` and `VoteReply`
@@ -37,6 +37,7 @@ function on_tick_for_election(core, output):
     core.election_elapsed = 0
     core.election_timeout = core.rng.between(base_election_timeout, 2 * base_election_timeout)
     output.save = (core.term, core.vote)
+    refuse_waiting_reads(core, output)                               // calls 9
     if size(core.votes_received) >= majority(core):
         become_leader(core, output)
         return
@@ -56,6 +57,7 @@ function adopt_higher_term(core, message_term, output):
         core.role = Follower
         core.leader = none
         output.save = (core.term, core.vote)
+        refuse_waiting_reads(core, output)                           // calls 9
         if was_leader:
             refuse_pending_reads(core, output)                       // calls 9
 

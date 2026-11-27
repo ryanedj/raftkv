@@ -3,8 +3,8 @@
 use crate::step::Core;
 use crate::types::{Output, Payload, Role, Term};
 
-impl<C: Clone> Core<C> {
-    pub(crate) fn adopt_higher_term(&mut self, message_term: Term, output: &mut Output<C>) {
+impl<C: Clone, S: Clone> Core<C, S> {
+    pub(crate) fn adopt_higher_term(&mut self, message_term: Term, output: &mut Output<C, S>) {
         // 3. A higher term: adopt it, become a follower
         if message_term > self.term {
             self.term = message_term;
@@ -15,7 +15,7 @@ impl<C: Clone> Core<C> {
         }
     }
 
-    pub(crate) fn become_leader(&mut self, output: &mut Output<C>) {
+    pub(crate) fn become_leader(&mut self, output: &mut Output<C, S>) {
         self.role = Role::Leader;
         self.placed_forwards.clear();
         let (last_index, _) = self.last_entry();

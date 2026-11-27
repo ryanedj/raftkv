@@ -32,6 +32,8 @@ group on each tick, for a follower or a candidate
     <latex>\scriptstyle t \leftarrow t + 1,\ \ v \leftarrow c,\ \ V \leftarrow \{c\},\ \ \mathtt{timeout} \leftarrow \mathtt{random}[E, 2E)</latex>
   end rnote
 
+  ref over C : call 9. faster reads: refuse the reads waiting for a leader's index
+
   rnote over C #d1d5ef
     2. ask every other node for its vote
   end rnote
@@ -45,6 +47,8 @@ group on each tick, for a follower or a candidate
   rnote over W #ffffff
     <latex>\scriptstyle \text{if } t > t_w: \quad t_w \leftarrow t,\ \ v_w \leftarrow \bot,\ \ \mathtt{follower}</latex>
   end rnote
+
+  ref over W : call 9. faster reads, if adopted: refuse the reads waiting for a leader's index, and a leader's own waiting reads
 
   rnote over W #d1d5ef
     4. grant, or refuse

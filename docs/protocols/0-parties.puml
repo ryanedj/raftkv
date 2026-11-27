@@ -36,13 +36,26 @@ rectangle "Maelstrom" #LightBlue {
 
 rectangle "Each node" #LightBlue {
   rectangle node [
-    **node** (1 to 9)
+    **node** (1, 2, 6, 7)
     ----
-    runs Raft: elections, replication, commits
-    saves to disk before it responds or votes
+    handles messages, the timer and client requests,
+    one input at a time
+    saves to disk before it sends
     applies committed entries to its map
-    takes snapshots
-    answers clients
+    takes snapshots, answers clients
+  ]
+  rectangle core [
+    **Raft core** (3, 4, 5, 8, 9)
+    ----
+    no I/O, clock or threads
+    elections, replication, commits,
+    snapshots, reads
+    returns what to save, send and apply
+  ]
+  rectangle map [
+    **key-value map**
+    ----
+    read, write and cas on keys
   ]
   database disk [
     **disk**
@@ -57,7 +70,8 @@ rectangle "Tests" #LightBlue {
   rectangle simulation [
     **simulation**
     ----
-    in cargo test, takes Maelstrom's place
+    in cargo test, takes the place of Maelstrom,
+    the nodes' loops, timers and disks
     loses, delays, reorders and duplicates
     messages, partitions the nodes
     crashes, restarts and pauses nodes
@@ -68,8 +82,11 @@ rectangle "Tests" #LightBlue {
 maelstrom --> node : starts, init;\ndelivers messages
 clients --> node : requests;\ngets answers
 node --> node : messages to the other nodes (3, 4, 8, 9)
+node --> core : one input at a time
+core --> node : what to save, send and apply
+node --> map : applies committed entries,\nreads for answers
 node --> disk : saves, syncs;\nreads at startup
 clients --> checker : the history
-simulation --> node : drives, in Maelstrom's place
+simulation --> core : drives whole clusters, in place of\nMaelstrom and the node; keeps what each saved
 
 @enduml

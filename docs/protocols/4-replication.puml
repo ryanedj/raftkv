@@ -33,6 +33,10 @@ group on each tick, while l leads
 
   alt if <latex>p < s</latex>
 
+    rnote over L #ffffff
+      <latex>\scriptstyle \text{sent only if } H \text{ ticks since the last send to } f</latex>
+    end rnote
+
     ref over L, F : call 8. snapshots: InstallSnapshot
 
   else
@@ -67,6 +71,8 @@ group on each tick, while l leads
         <latex>\scriptstyle c_f \leftarrow \max(c_f, \min(c, p + |E|))</latex>
       end rnote
 
+      ref over F : call 9. faster reads: a rise of <latex>c_f</latex> releases the reads waiting for an index
+
       F --> L : <latex>(t_f, \mathtt{ok}, m = p + |E|)</latex>
 
     else
@@ -99,7 +105,7 @@ group on each tick, while l leads
       opt if the commit index rose
 
         rnote over L #ffffff
-          <latex>\scriptstyle \text{every follower is due at the next tick, which carries } c</latex>
+          <latex>\scriptstyle \text{every follower with } \mathit{next}[f] - 1 \geq s \text{ is due at the next tick, which carries } c</latex>
         end rnote
 
       end

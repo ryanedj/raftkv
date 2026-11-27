@@ -200,3 +200,38 @@ fn closing_stdin_answers_13_to_a_request_still_waiting_for_its_commit() {
         .expect("an answer to the request");
     assert_eq!(answer["body"]["code"], 13);
 }
+
+// 8. Snapshots, and protocol 1, step 4: the map is rebuilt from the snapshot
+#[test]
+fn a_restart_after_a_snapshot_rebuilds_the_map_from_it() {
+    let folder = fresh_folder();
+    let mut node = RunningNode::spawn(Some(&folder), &fresh_folder(), None);
+    node.send(init(1, &["n0"]));
+    assert_eq!(node.receive()["body"]["type"], "init_ok");
+    node.wait_for_leader();
+    // More entries than a snapshot's threshold, all at once
+    for key in 1..=105 {
+        node.send(client_request(
+            key + 1,
+            json!({"type": "write", "key": key, "value": key * 2}),
+        ));
+    }
+    for _ in 1..=105 {
+        assert_eq!(node.receive()["body"]["type"], "write_ok");
+    }
+    node.wait_for_error_line("took a snapshot");
+    let (status, _) = node.stop();
+    assert!(status.success());
+    assert!(folder.join("snapshot").exists());
+
+    let mut node = RunningNode::spawn(Some(&folder), &fresh_folder(), None);
+    node.send(init(1, &["n0"]));
+    assert_eq!(node.receive()["body"]["type"], "init_ok");
+    node.wait_for_leader();
+    let first = node.request(2, json!({"type": "read", "key": 1}));
+    let last = node.request(3, json!({"type": "read", "key": 105}));
+    assert_eq!(
+        (first["value"].as_u64(), last["value"].as_u64()),
+        (Some(2), Some(210))
+    );
+}

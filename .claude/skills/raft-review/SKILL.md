@@ -34,6 +34,7 @@ Read these before the code, so you judge the code against the design and not the
 1. The step's row in the build order of `docs/DEVELOPMENT.md`, and every section of `docs/DESIGN.md` and `docs/TESTING.md` the row's topics touch.
 2. The protocols the row names, in `docs/protocols/`: the pseudo code, and the exits table if it has one.
 3. If the project's private instructions point to implementation notes, the section of those notes for this step.
+4. Each protocol the step names or the diff changes has two copies of its logic, the `.puml` and the `.md`. Compare each numbered step of one with the same step of the other (conditions, values, who sends what), and report a difference under "Code and design disagree". Then follow every cross-reference in those protocols and in the step's code comments ("N, step M", "as in N", "step M of N", "calls N", "// N, step M") to its target, and report one whose target no longer says what the reference says it does.
 
 ## Check the claims
 

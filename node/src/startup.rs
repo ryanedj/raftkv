@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use maelstrom::protocol::Message;
 use maelstrom::{Node, Runtime};
-use raft::{Config, Core, Index, Input, Payload, Term};
+use raft::{Config, Core, Index, Input, Payload, Save, Snapshot, Term};
 use tokio::io::{AsyncWriteExt, BufReader};
 
 use crate::disk::Disk;
-use crate::map::Map;
+use crate::map::{Map, Pairs};
 use crate::wire::{Answer, Command};
 
 /// Runs the node until stdin closes, or the handler fails.
@@ -92,7 +92,13 @@ impl Node for NodeHandler {
             let (mut disk, saved) = Disk::open(&folder)?;
 
             // 4. Start the core, start the loop
-            let mut core: Core<Command> = Core::new(Config {
+            let mut map = Map::from_pairs(
+                saved
+                    .snapshot
+                    .as_ref()
+                    .map_or_else(Vec::new, |snapshot| snapshot.data.clone()),
+            );
+            let mut core: Core<Command, Pairs> = Core::new(Config {
                 me: runtime.node_id().to_string(),
                 peers: runtime.neighbours().cloned().collect(),
                 seed,
@@ -100,13 +106,13 @@ impl Node for NodeHandler {
                 heartbeat_interval: 20,
                 term: saved.term,
                 vote: saved.vote,
+                snapshot: saved.snapshot,
                 log: saved.log,
             });
             let (sender, receiver) = mpsc::channel::<Message>();
             let handle = tokio::runtime::Handle::current();
             let thread = std::thread::spawn(move || {
                 let _context = handle.enter();
-                let mut map = Map::default();
                 let tick_interval = Duration::from_millis(50);
                 let mut next_tick = Instant::now() + tick_interval;
                 // By the index and term of the entry each client's request was proposed as
@@ -206,12 +212,30 @@ impl Node for NodeHandler {
                         eprintln!("save failed: {error}");
                         std::process::exit(1);
                     }
+                    // 8, step 6. A snapshot from the leader: save it, then the log after it
+                    if let Some(snapshot) = &output.install
+                        && let Err(error) = disk.replace_snapshot(snapshot).and_then(|()| {
+                            disk.replace_log(
+                                &Save {
+                                    term: core.term(),
+                                    vote: core.vote().cloned(),
+                                },
+                                core.log(),
+                            )
+                        })
+                    {
+                        eprintln!("save failed: {error}");
+                        std::process::exit(1);
+                    }
                     if (core.role(), core.term()) != before {
                         eprintln!(
                             "{:?} in term {}, last index {}",
                             core.role(),
                             core.term(),
-                            core.log().last().map_or(0, |entry| entry.index)
+                            core.log().last().map_or_else(
+                                || core.snapshot().map_or(0, |snapshot| snapshot.last_index),
+                                |entry| entry.index
+                            )
                         );
                     }
 
@@ -223,7 +247,28 @@ impl Node for NodeHandler {
                         }
                     }
 
-                    // 2, step 6. Apply, in log order
+                    // 2, step 6. Apply, in log order, after loading an installed snapshot
+                    if let Some(snapshot) = output.install {
+                        // 6, step 5. Answer 13 to each client the snapshot covers, and to every
+                        // waiting forward, since the node can't tell what it covers
+                        let after =
+                            waiting_clients.split_off(&(snapshot.last_index + 1, Term::MIN));
+                        for request in std::mem::replace(&mut waiting_clients, after)
+                            .into_values()
+                            .chain(std::mem::take(&mut waiting_forwards).into_values())
+                        {
+                            answer_client(
+                                request,
+                                Answer::Error {
+                                    code: 13,
+                                    text: "a snapshot was loaded; it may have been applied"
+                                        .to_string(),
+                                },
+                            );
+                        }
+                        map = Map::from_pairs(snapshot.data);
+                        eprintln!("installed a snapshot through index {}", snapshot.last_index);
+                    }
                     for entry in output.committed {
                         // 7. A no-op changes nothing
                         let mut result = match entry.payload {
@@ -278,6 +323,43 @@ impl Node for NodeHandler {
                                 },
                             );
                         }
+                    }
+
+                    // 7. A long log with something new applied: snapshot the map, then drop the
+                    // log it covers
+                    let base = core.snapshot().map_or(0, |snapshot| snapshot.last_index);
+                    let covered = usize::try_from(core.commit_index() - base).unwrap_or(0);
+                    // N = 100
+                    if core.log().len() > 100
+                        && let Some(last) = covered
+                            .checked_sub(1)
+                            .and_then(|position| core.log().get(position))
+                    {
+                        // 8, steps 1 and 2
+                        let snapshot = Snapshot {
+                            last_index: last.index,
+                            last_term: last.term,
+                            data: map
+                                .entries
+                                .iter()
+                                .map(|(key, value)| (key.clone(), value.clone()))
+                                .collect(),
+                        };
+                        if let Err(error) = disk.replace_snapshot(&snapshot).and_then(|()| {
+                            disk.replace_log(
+                                &Save {
+                                    term: core.term(),
+                                    vote: core.vote().cloned(),
+                                },
+                                core.log().get(covered..).unwrap_or_default(),
+                            )
+                        }) {
+                            eprintln!("save failed: {error}");
+                            std::process::exit(1);
+                        }
+                        eprintln!("took a snapshot through index {}", snapshot.last_index);
+                        // Its output is empty
+                        core.step(Input::Compacted(snapshot));
                     }
                 }
             });

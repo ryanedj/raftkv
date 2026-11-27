@@ -6,11 +6,12 @@ use alloc::vec::Vec;
 use oorandom::Rand32;
 
 use crate::types::{
-    AppendOutcome, Entry, Index, Input, Message, NodeId, Output, Payload, Role, Save, Term, Ticks,
+    AppendOutcome, Entry, Index, Input, Message, NodeId, Output, Payload, Role, Save, Snapshot,
+    Term, Ticks,
 };
 
 /// A new core: its place in the cluster, its timing, and what it saved before.
-pub struct Config<C> {
+pub struct Config<C, S> {
     pub me: NodeId,
     pub peers: Vec<NodeId>,
     pub seed: u64,
@@ -18,10 +19,12 @@ pub struct Config<C> {
     pub heartbeat_interval: Ticks,
     pub term: Term,
     pub vote: Option<NodeId>,
+    pub snapshot: Option<Snapshot<S>>,
+    /// The entries after the snapshot.
     pub log: Vec<Entry<C>>,
 }
 
-pub struct Core<C> {
+pub struct Core<C, S> {
     pub(crate) me: NodeId,
     pub(crate) peers: Vec<NodeId>,
     pub(crate) base_election_timeout: Ticks,
@@ -31,6 +34,8 @@ pub struct Core<C> {
     // Saved
     pub(crate) term: Term,
     pub(crate) vote: Option<NodeId>,
+    pub(crate) snapshot: Option<Snapshot<S>>,
+    // The entries after the snapshot
     pub(crate) log: Vec<Entry<C>>,
 
     pub(crate) commit_index: Index,
@@ -46,9 +51,9 @@ pub struct Core<C> {
     pub(crate) placed_forwards: BTreeSet<(NodeId, u64)>,
 }
 
-impl<C: Clone> Core<C> {
+impl<C: Clone, S: Clone> Core<C, S> {
     #[must_use]
-    pub fn new(config: Config<C>) -> Core<C> {
+    pub fn new(config: Config<C, S>) -> Core<C, S> {
         let mut rng = Rand32::new(config.seed);
         let election_timeout =
             rng.rand_range(config.base_election_timeout..2 * config.base_election_timeout);
@@ -60,8 +65,12 @@ impl<C: Clone> Core<C> {
             rng,
             term: config.term,
             vote: config.vote,
+            commit_index: config
+                .snapshot
+                .as_ref()
+                .map_or(0, |snapshot| snapshot.last_index),
+            snapshot: config.snapshot,
             log: config.log,
-            commit_index: 0,
             role: Role::Follower,
             leader: None,
             election_elapsed: 0,
@@ -74,7 +83,7 @@ impl<C: Clone> Core<C> {
         }
     }
 
-    pub fn step(&mut self, input: Input<C>) -> Output<C> {
+    pub fn step(&mut self, input: Input<C, S>) -> Output<C, S> {
         let mut output = Output::default();
         match input {
             Input::Propose(command) => {
@@ -192,8 +201,12 @@ impl<C: Clone> Core<C> {
                         self.leader = Some(leader);
                     }
 
-                    // 4, step 3. Check the entry before the new ones
-                    if term != self.term || self.term_at(previous_index) != Some(previous_term) {
+                    // 4, step 3. Check the entry before the new ones, one the snapshot covers
+                    // matches
+                    let (base_index, _) = self.base();
+                    let previous_matches = previous_index <= base_index
+                        || self.term_at(previous_index) == Some(previous_term);
+                    if term != self.term || !previous_matches {
                         let (hint_index, hint_term) =
                             self.last_not_after_term(previous_index, previous_term);
                         output.send.push((
@@ -210,14 +223,18 @@ impl<C: Clone> Core<C> {
                         return output;
                     }
 
-                    // 4, step 4. Keep what matches, replace what conflicts
+                    // 4, step 4. Keep what matches, replace what conflicts, skip what the
+                    // snapshot covers
                     let match_index = previous_index + entries.len() as Index;
                     let new_entries: Vec<Entry<C>> = entries
                         .into_iter()
-                        .skip_while(|entry| self.term_at(entry.index) == Some(entry.term))
+                        .skip_while(|entry| {
+                            entry.index <= base_index
+                                || self.term_at(entry.index) == Some(entry.term)
+                        })
                         .collect();
                     if let Some(first) = new_entries.first() {
-                        self.log.truncate(position(first.index));
+                        self.log.truncate(self.position(first.index));
                         self.log.extend_from_slice(&new_entries);
                         output.entries = new_entries;
                     }
@@ -225,7 +242,10 @@ impl<C: Clone> Core<C> {
                     if new_commit_index > self.commit_index {
                         output.committed = self
                             .log
-                            .get(position(self.commit_index + 1)..=position(new_commit_index))
+                            .get(
+                                self.position(self.commit_index + 1)
+                                    ..=self.position(new_commit_index),
+                            )
                             .unwrap_or_default()
                             .to_vec();
                         self.commit_index = new_commit_index;
@@ -251,6 +271,61 @@ impl<C: Clone> Core<C> {
                         );
                     }
                 }
+                Message::InstallSnapshot {
+                    term,
+                    leader,
+                    snapshot,
+                } => {
+                    // 8, step 4. A leader of its term, or refuse
+                    self.adopt_higher_term(term, &mut output);
+                    if term != self.term {
+                        let (hint_index, hint_term) =
+                            self.last_not_after_term(snapshot.last_index, snapshot.last_term);
+                        output.send.push((
+                            from,
+                            Message::AppendReply {
+                                term: self.term,
+                                outcome: AppendOutcome::Refused {
+                                    previous_index: snapshot.last_index,
+                                    hint_index,
+                                    hint_term,
+                                },
+                            },
+                        ));
+                        return output;
+                    }
+                    self.role = Role::Follower;
+                    self.election_elapsed = 0;
+                    self.leader = Some(leader);
+                    let accepted = Message::AppendReply {
+                        term: self.term,
+                        outcome: AppendOutcome::Accepted {
+                            match_index: snapshot.last_index,
+                        },
+                    };
+
+                    // 8, step 5. Nothing new, keep its own state
+                    if snapshot.last_index <= self.commit_index {
+                        output.send.push((from, accepted));
+                        return output;
+                    }
+
+                    // 8, step 6. Install it, keeping the entries after it only when the log
+                    // holds its last entry with the same term
+                    let (base_index, _) = self.base();
+                    let covered = if self.term_at(snapshot.last_index) == Some(snapshot.last_term) {
+                        usize::try_from(snapshot.last_index - base_index).unwrap_or(usize::MAX)
+                    } else {
+                        usize::MAX
+                    };
+                    self.log.drain(..covered.min(self.log.len()));
+                    self.commit_index = snapshot.last_index;
+                    self.snapshot = Some(snapshot.clone());
+                    output.install = Some(snapshot);
+
+                    // 8, step 7. Reply; the leader takes it as in 4, step 5
+                    output.send.push((from, accepted));
+                }
                 Message::AppendReply { term, outcome } => {
                     // 4, step 5. Take the reply into account
                     self.adopt_higher_term(term, &mut output);
@@ -269,9 +344,14 @@ impl<C: Clone> Core<C> {
                             // 4, step 5. Every follower is due at the next tick, which carries
                             // the new commit index
                             if self.commit_index > commit_before {
+                                let base_index = self.base().0;
                                 for follower in &self.peers {
-                                    self.ticks_since_send
-                                        .insert(follower.clone(), self.heartbeat_interval);
+                                    if self.next_index.get(follower).copied().unwrap_or(1)
+                                        > base_index
+                                    {
+                                        self.ticks_since_send
+                                            .insert(follower.clone(), self.heartbeat_interval);
+                                    }
                                 }
                             }
                         }
@@ -296,6 +376,16 @@ impl<C: Clone> Core<C> {
                     }
                 }
             },
+            Input::Compacted(snapshot) => {
+                // 8, step 2. The node saved it, drop the log it covers
+                let (base_index, _) = self.base();
+                if snapshot.last_index > base_index && snapshot.last_index <= self.commit_index {
+                    let covered =
+                        usize::try_from(snapshot.last_index - base_index).unwrap_or(usize::MAX);
+                    self.log.drain(..covered.min(self.log.len()));
+                    self.snapshot = Some(snapshot);
+                }
+            }
         }
         output
     }
@@ -326,6 +416,7 @@ impl<C: Clone> Core<C> {
         self.commit_index
     }
 
+    /// The entries after the snapshot.
     #[must_use]
     pub fn log(&self) -> &[Entry<C>] {
         &self.log
@@ -338,26 +429,49 @@ impl<C: Clone> Core<C> {
         }
     }
 
-    /// The index and term of the last entry, or 0 and 0.
+    #[must_use]
+    pub fn snapshot(&self) -> Option<&Snapshot<S>> {
+        self.snapshot.as_ref()
+    }
+
+    /// The index and term of the snapshot's last entry, or 0 and 0.
+    pub(crate) fn base(&self) -> (Index, Term) {
+        self.snapshot
+            .as_ref()
+            .map_or((0, 0), |snapshot| (snapshot.last_index, snapshot.last_term))
+    }
+
+    /// Where the entry at "index" sits in the log, which starts after the snapshot. The index
+    /// must be past the snapshot's.
+    pub(crate) fn position(&self, index: Index) -> usize {
+        usize::try_from(index.saturating_sub(self.base().0 + 1)).unwrap_or(usize::MAX)
+    }
+
+    /// The index and term of the last entry, or the snapshot's.
     pub(crate) fn last_entry(&self) -> (Index, Term) {
         self.log
             .last()
-            .map_or((0, 0), |entry| (entry.index, entry.term))
+            .map_or(self.base(), |entry| (entry.index, entry.term))
     }
 
-    /// The term of the entry at "index": 0 before the first, none past the last.
+    /// The term of the entry at "index": the snapshot's last term at its last index (0 and 0
+    /// with none), none before it and past the last.
     pub(crate) fn term_at(&self, index: Index) -> Option<Term> {
-        match index {
-            0 => Some(0),
-            _ => self.log.get(position(index)).map(|entry| entry.term),
+        let (base_index, base_term) = self.base();
+        if index == base_index {
+            Some(base_term)
+        } else if index < base_index {
+            None
+        } else {
+            self.log.get(self.position(index)).map(|entry| entry.term)
         }
     }
 
     /// The last entry at or before `index` whose term is no greater than `term`, as its index and
-    /// term, or 0 and 0 when there is none.
+    /// term, or 0 and 0 when there is none. The snapshot's last entry is the earliest it looks at.
     pub(crate) fn last_not_after_term(&self, index: Index, term: Term) -> (Index, Term) {
         let (last_index, _) = self.last_entry();
-        (1..=index.min(last_index))
+        (self.base().0..=index.min(last_index))
             .rev()
             .find_map(|candidate| {
                 self.term_at(candidate)
@@ -371,9 +485,4 @@ impl<C: Clone> Core<C> {
         let nodes = self.peers.len() + 1;
         nodes / 2 + 1
     }
-}
-
-/// Where the entry at "index" sits in the log. Indexes start at 1.
-pub(crate) fn position(index: Index) -> usize {
-    (index - 1) as usize
 }

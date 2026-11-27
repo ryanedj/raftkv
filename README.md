@@ -1,10 +1,10 @@
 # raftkv
 
-A key-value store replicated with Raft, in Rust, and checked for linearizability by [Maelstrom](https://github.com/jepsen-io/maelstrom)'s `lin-kv` workload.
+A key-value store written in Rust, replicated with Raft and checked for linearizability by [Maelstrom](https://github.com/jepsen-io/maelstrom)'s `lin-kv` workload.
 
 This project was created as a learning exercise and is not intended for production use.
 
-**Status:** the first half of L6, followers forward client requests to the leader, is done. Snapshots and faster reads (L7) remain.
+**Status:** L6 complete (client forwarding and snapshots). Faster reads through a read index (L7) remain.
 
 ## How it works
 
@@ -47,17 +47,53 @@ flowchart LR
     style node fill:transparent,stroke:#1c7ed6,stroke-dasharray:5 5
 ```
 
-Maelstrom sends `read`, `write` and `cas` requests to any node through a simulated network. The nodes elect a leader, which appends requests to its log and replicates them to the others. An entry is committed once a majority holds it. Each node applies committed entries in log order as it learns they are committed; the leader answers a client once its own map has applied that client's entry.
+Maelstrom sends `read`, `write` and `cas` requests to any node through a simulated network. The nodes elect a leader, and followers forward client requests to it. The leader appends requests to its log and replicates them to the other nodes. An entry from the leader's current term is committed once a majority holds it, along with all preceding entries.
 
-Maelstrom can partition the network. Its checker then tests whether the clients' answers are linearizable: whether the operations can be ordered consistently with their start and finish times, as if one copy of the map had applied them one at a time.
+Each node applies committed entries to its map in log order. The node that received the client's request answers once it has applied the corresponding entry.
+
+Maelstrom can partition the network during the test. Its checker then checks whether the history is linearizable, as if one copy of the map had applied each operation at some instant between its request and its response.
 
 ## Architecture
 
-- **The Raft core** (`raft/`) is a pure, deterministic state machine. `step(input)` takes a tick, a message or a client command, and returns what to save, send and apply. It has no I/O, clock or thread access; it is `#![no_std]`, uses ticks for time and receives a seeded random generator. Given the same initial state, seed and sequence of inputs, it produces the same outputs, so the simulation can replay a run.
+- **The Raft core** (`raft/`) is a pure, deterministic state machine. `step(input)` takes a tick, a message or a client command, and returns what to save, send and apply. It uses `#![no_std]`, counts ticks and receives a seeded random generator. The core has no I/O, clock or thread access. The simulation can replay a run by giving the core the same initial state, seed and sequence of inputs.
 - **The node** (`node/`) handles Maelstrom's messages, the timer, the key-value map and the on-disk log. It gives the core one input at a time, saves and syncs the output, then sends messages and applies committed entries.
-- A follower forwards a client's request to the leader it last heard from, and answers the client once it has applied the entry.
 
-The design and the reasons for each choice are in [docs/DESIGN.md](docs/DESIGN.md). Each protocol has a sequence diagram and pseudocode in [docs/protocols/](docs/protocols/).
+The design and the reasons for each choice are in [docs/DESIGN.md](docs/DESIGN.md). The sequence diagrams and protocol pseudocode are in [docs/protocols/](docs/protocols/).
+
+## Run it
+
+Install a recent stable Rust toolchain using [rustup](https://rustup.rs/). Run all commands from the repository root.
+
+### Rust tests
+
+On Linux or Windows:
+
+```sh
+cargo test --locked --workspace --all-features
+```
+
+This runs both crates' tests, including the seeded cluster simulation and disk-failure tests. You do not need Maelstrom to run them.
+
+### Maelstrom
+
+Run Maelstrom on Linux (WSL2 on Windows), with Rust installed in that environment as well. On Ubuntu or Debian, install the dependencies and download Maelstrom v0.2.4:
+
+```sh
+sudo apt update
+sudo apt install openjdk-17-jdk graphviz gnuplot curl bzip2
+curl -fsSL https://github.com/jepsen-io/maelstrom/releases/download/v0.2.4/maelstrom.tar.bz2 | tar -xj -C "$HOME"
+```
+
+Run a short single-node test, then a three-node workload with network partitions:
+
+```sh
+bash scripts/lin-kv.sh
+bash scripts/lin-kv.sh --node-count 3 --rate 30 --nemesis partition
+```
+
+The script builds the node and runs Maelstrom's `lin-kv` workload. A valid run ends with `Everything looks good!` and exits with code `0`.
+
+See [TESTING.md](docs/TESTING.md) for the full setup, seed replay, three- and five-node tests, and how to read the results.
 
 ## What I want to learn
 
@@ -72,10 +108,10 @@ The design and the reasons for each choice are in [docs/DESIGN.md](docs/DESIGN.m
 ## What it must do
 
 - Pass Maelstrom's `lin-kv` with partitions, on 3 and 5 nodes.
-- Never send a vote or acknowledgement before the state it depends on is synced to disk.
-- Snapshot each node's map and drop the log it covers, and send the snapshot to a follower that fell behind it.
+- Sync the state a vote or acknowledgement depends on before sending it.
+- Snapshot each node's map, discard the log entries it covers and send the snapshot to followers that fall behind it.
 - Run a seeded simulation of whole clusters in `cargo test`, checking Raft's safety properties at every step, and replay any failing seed.
-- Serve reads through the log, then also through a read index, and compare the two latencies.
+- Implement reads through the log and through a read index, then compare their latencies.
 
 ## Limits
 
@@ -87,39 +123,13 @@ The design and the reasons for each choice are in [docs/DESIGN.md](docs/DESIGN.m
 
 | Path | What |
 |---|---|
-| `raft/` | The Raft core, `no_std`, with the simulation as its tests |
+| `raft/` | The `no_std` Raft core, its tests and the seeded simulation |
 | `node/` | The Maelstrom node: messages, key-value map, loop and disk |
 | `docs/` | Design, protocols, testing and development documentation |
 | `scripts/` | `lin-kv.sh`, the Maelstrom runner |
 | `.github/` | CI workflow |
 | `.claude/` | Claude Code settings and raftkv's skills |
 
-## Run it
-
-You need a recent stable Rust toolchain. Run the workspace tests with:
-
-```sh
-cargo test --locked --workspace --all-features
-```
-
-### Maelstrom
-
-Maelstrom runs on Linux (this project uses WSL). It needs JDK 11 or later, Graphviz and Gnuplot. The following installs the packages and downloads Maelstrom v0.2.4 into your home directory:
-
-```sh
-sudo apt install openjdk-17-jdk graphviz gnuplot
-curl -sSfL https://github.com/jepsen-io/maelstrom/releases/download/v0.2.4/maelstrom.tar.bz2 | tar -xj -C "$HOME"
-```
-
-From the repository root, on Linux:
-
-```sh
-bash scripts/lin-kv.sh
-bash scripts/lin-kv.sh --node-count 3 --rate 30 --nemesis partition
-```
-
-The first command runs a short single-node workload; the second runs three nodes with network partitions. A valid run ends with `Everything looks good!`. See [TESTING.md](docs/TESTING.md) for test options, script behaviour and manual checks.
-
 ## Development
 
-The project is built in stages L0 to L7. The design (L0), single-node store (L1), election (L2), replication (L3), commit and client answers (L4), and on-disk log (L5) are done, and so is forwarding to the leader, the first half of L6. Snapshots and faster reads through a read index (L7) remain. The roadmap, Claude skills, commit conventions and CI workflow are in [DEVELOPMENT.md](docs/DEVELOPMENT.md).
+The roadmap (L0–L7), Claude skills, commit conventions and CI workflow are in [DEVELOPMENT.md](docs/DEVELOPMENT.md).

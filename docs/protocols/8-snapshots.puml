@@ -26,11 +26,11 @@ end note
 == Taking a snapshot (from 2, step 7) ==
 
 rnote over L #d1d5ef
-  1. log long enough: snapshot the map
+  1. log long enough and something new applied: snapshot the map
 end rnote
 
 rnote over L #ffffff
-  <latex>\scriptstyle \text{if } |\mathit{Log}| > N: \quad P \leftarrow (M, a, \mathit{term}(a))</latex>
+  <latex>\scriptstyle \text{if } |\mathit{Log}| > N \text{ and } a > P.\mathtt{index}: \quad P \leftarrow (M, a, \mathit{term}(a))</latex>
 end rnote
 
 rnote over L #d1d5ef
@@ -39,6 +39,10 @@ end rnote
 
 L -> LD : <latex>P</latex> to a temporary file, sync, rename over the snapshot, sync the folder
 L -> LD : term-and-vote and <latex>\mathit{Log}(P.\mathtt{index} \ldots]</latex> the same way, over the log
+
+note over L, LD
+  if either fails: print why and exit, as in 2, step 4
+end note
 
 rnote over L #ffffff
   core: <latex>\scriptstyle \mathit{Log} \leftarrow \mathit{Log}(P.\mathtt{index} \ldots]</latex>
@@ -78,6 +82,8 @@ opt if <latex>\mathit{next}[f] - 1 < P.\mathtt{index}</latex>
     end rnote
 
     ref over F, FD : call 6. client request: answer the clients it covers
+
+    ref over F : call 9. faster reads: the rise of <latex>c_f</latex> releases the reads waiting for an index
 
   end
 

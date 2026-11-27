@@ -37,10 +37,18 @@ pub enum Payload<C> {
     },
 }
 
+/// The state machine's data up to and including the entry at "last_index", of "last_term".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot<S> {
+    pub last_index: Index,
+    pub last_term: Term,
+    pub data: S,
+}
+
 /// Between nodes, as a Maelstrom body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum Message<C> {
+pub enum Message<C, S> {
     RequestVote {
         term: Term,
         candidate: NodeId,
@@ -69,6 +77,12 @@ pub enum Message<C> {
         id: u64,
         command: C,
     },
+    /// A leader's whole snapshot, for a follower behind it.
+    InstallSnapshot {
+        term: Term,
+        leader: NodeId,
+        snapshot: Snapshot<S>,
+    },
 }
 
 /// What a follower did with an "AppendEntries".
@@ -88,10 +102,16 @@ pub enum AppendOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Input<C> {
+pub enum Input<C, S> {
     Tick,
     Propose(C),
-    Message { from: NodeId, message: Message<C> },
+    Message {
+        from: NodeId,
+        message: Message<C, S>,
+    },
+    /// The node saved this snapshot of the state machine up to its last index, drop the log it
+    /// covers.
+    Compacted(Snapshot<S>),
 }
 
 /// The term and vote to save.
@@ -103,19 +123,22 @@ pub struct Save {
 
 /// What a step asks the node to save, then send.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Output<C> {
+pub struct Output<C, S> {
     pub save: Option<Save>,
     pub entries: Vec<Entry<C>>,
-    pub send: Vec<(NodeId, Message<C>)>,
+    pub send: Vec<(NodeId, Message<C, S>)>,
     /// Entries newly committed, in log order.
     pub committed: Vec<Entry<C>>,
     /// The index and term of the entry a proposal appended, none when not leading.
     pub proposed: Option<(Index, Term)>,
     /// The id a proposal was forwarded under, none when it wasn't forwarded.
     pub forwarded: Option<u64>,
+    /// A snapshot from the leader that the core installed, save it, then load it before any
+    /// later entry is applied.
+    pub install: Option<Snapshot<S>>,
 }
 
-impl<C> Default for Output<C> {
+impl<C, S> Default for Output<C, S> {
     fn default() -> Self {
         Output {
             save: None,
@@ -124,6 +147,7 @@ impl<C> Default for Output<C> {
             committed: Vec::new(),
             proposed: None,
             forwarded: None,
+            install: None,
         }
     }
 }

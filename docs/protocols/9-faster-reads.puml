@@ -11,6 +11,10 @@ box "Maelstrom" #LightBlue
 participant "client c" as C
 end box
 
+box "Follower" #LightBlue
+participant "node n, c's" as N
+end box
+
 box "Leader" #LightBlue
 participant "leader l" as L
 end box
@@ -21,62 +25,87 @@ end box
 
 note over C, F
 given for the leader: <latex>t</latex> its term, <latex>c</latex> its commit index, <latex>z</latex> the index of its no-op (its first entry of term <latex>t</latex>), <latex>\rho</latex> its round, sent with each AppendEntries;
-<latex>\mathit{acked}[f]</latex> the highest round <latex>f</latex> acknowledged in <latex>t</latex>; <latex>q</latex> a majority; read index switched on (otherwise reads go through the log, see 6)
+<latex>\mathit{acked}[f]</latex> the highest round <latex>f</latex> acknowledged in <latex>t</latex>; <latex>q</latex> a majority; for <latex>n</latex>: <latex>c_n</latex> its commit index, <latex>t_n</latex> its term, <latex>\mathit{id}</latex> a random id from its seeded generator;
+read index switched on (otherwise reads go through the log, see 6); if <latex>n = l</latex>, its own read starts at step 2 and 4 answers <latex>c</latex>, with no ReadIndex or reply
 end note
 
-C -> L : read <latex>k</latex>
+C -> N : read <latex>k</latex>
 
-rnote over L #d1d5ef
-  1. not leading: refuse, as in 6
+rnote over N #d1d5ef
+  1. not leading: ask the leader for a read index
 end rnote
 
-rnote over L #d1d5ef
-  2. the read waits for the next round
-end rnote
+alt if <latex>n</latex> knows a leader <latex>l</latex>
 
-rnote over L #ffffff
-  <latex>\scriptstyle r.\mathtt{index} \leftarrow \max(c, z),\ \ r.\mathtt{round} \leftarrow \rho + 1</latex>
-end rnote
-
-group on the next tick
+  N -> L : ReadIndex <latex>(t_n, \mathit{id})</latex>
 
   rnote over L #d1d5ef
-    3. send every follower the next round
+    2. the read waits for the next round
   end rnote
 
   rnote over L #ffffff
-    <latex>\scriptstyle \rho \leftarrow \rho + 1</latex>
+    <latex>\scriptstyle r.\mathtt{index} \leftarrow \max(c, z),\ \ r.\mathtt{round} \leftarrow \rho + 1,\ \ r.\mathtt{from} \leftarrow (n, \mathit{id})</latex>
   end rnote
 
-  L -> F : AppendEntries (entries or a heartbeat), with <latex>\rho</latex>
+  group on the next tick
 
-  ref over L, F : call 4. replication, steps 2 to 4
+    rnote over L #d1d5ef
+      3. send every follower the next round
+    end rnote
 
-  F --> L : reply, with <latex>\rho</latex>
+    rnote over L #ffffff
+      <latex>\scriptstyle \rho \leftarrow \rho + 1</latex>
+    end rnote
 
-end
+    L -> F : AppendEntries (entries or a heartbeat), with <latex>\rho</latex>
 
-rnote over L #d1d5ef
-  4. confirmed by a majority, and committed far enough: answer
-end rnote
+    ref over L, F : call 4. replication, steps 2 to 4
 
-rnote over L #ffffff
-  <latex>\scriptstyle \mathit{acked}[f] \leftarrow \max(\mathit{acked}[f], \rho);\quad \mathit{ready} = 1 + |\{f : \mathit{acked}[f] \geq r.\mathtt{round}\}| \geq q \ \wedge\ c \geq r.\mathtt{index}</latex>
-end rnote
+    F --> L : reply, with <latex>\rho</latex>
 
-alt if <latex>\mathit{ready}</latex>
-
-  ref over L : call 7, once the map has applied <latex>r.\mathtt{index}</latex> (2, step 6)
-
-  L --> C : read_ok, the value of <latex>k</latex>, or error 20
-
-else l stops leading first
+  end
 
   rnote over L #d1d5ef
-    5. refuse: a read changes nothing
+    4. confirmed by a majority, and committed far enough: reply
   end rnote
 
-  L --> C : error 11, temporarily-unavailable
+  rnote over L #ffffff
+    <latex>\scriptstyle \mathit{acked}[f] \leftarrow \max(\mathit{acked}[f], \rho);\quad \mathit{ready} = 1 + |\{f : \mathit{acked}[f] \geq r.\mathtt{round}\}| \geq q \ \wedge\ c \geq r.\mathtt{index}</latex>
+  end rnote
+
+  alt if <latex>\mathit{ready}</latex>
+
+    L --> N : ReadIndexReply <latex>(t, \mathit{id}, r.\mathtt{index})</latex>
+
+    rnote over N #d1d5ef
+      6. answer once n has applied through the index
+    end rnote
+
+    rnote over N #ffffff
+      <latex>\scriptstyle c_n \geq r.\mathtt{index}</latex>
+    end rnote
+
+    ref over N : call 7, once the map has applied <latex>r.\mathtt{index}</latex> (2, step 6)
+
+    N --> C : read_ok, the value of <latex>k</latex>, or error 20
+
+  else l stops leading first
+
+    rnote over L #d1d5ef
+      5. refuse: a read changes nothing
+    end rnote
+
+    rnote over N #d1d5ef
+      6. refuse when <latex>t_n</latex> changes
+    end rnote
+
+    N --> C : error 11, temporarily-unavailable
+
+  end
+
+else <latex>n</latex> knows no leader
+
+  N --> C : error 11, temporarily-unavailable, no leader known
 
 end
 

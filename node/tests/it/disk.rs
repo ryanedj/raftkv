@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use node::disk::{Disk, Saved};
+use node::map::Pairs;
 use node::wire::Command;
-use raft::{Entry, Payload, Save};
+use raft::{Entry, Payload, Save, Snapshot};
 use serde_json::json;
 
 use crate::common::fresh_folder;
@@ -47,6 +48,7 @@ fn nothing_saved_is_a_first_start() {
         Saved {
             term: 0,
             vote: None,
+            snapshot: None,
             log: vec![]
         }
     );
@@ -223,4 +225,101 @@ fn a_record_failing_its_checksum_before_the_last_is_damage() {
 
     let error = Disk::open(&folder).err().expect("damage is an error");
     assert!(error.contains("checksum"), "got {error}");
+}
+
+// 8. Snapshots
+
+fn snapshot(last_index: u64, last_term: u64) -> Snapshot<Pairs> {
+    Snapshot {
+        last_index,
+        last_term,
+        data: vec![(json!(1), json!(last_index))],
+    }
+}
+
+/// A log of "count" entries of term 1, then a snapshot of the first three, as if the node
+/// crashed between the snapshot's rename and the log's.
+fn log_then_snapshot(count: u64, snapshot: &Snapshot<Pairs>) -> Saved {
+    let folder = fresh_folder();
+    let (mut disk, _) = open(&folder);
+    let entries: Vec<_> = (1..=count).map(|index| entry(index, 1)).collect();
+    disk.save(Some(&save(1, None)), &entries).expect("saves");
+    disk.replace_snapshot(snapshot).expect("replaces");
+    drop(disk);
+    open(&folder).1
+}
+
+#[test]
+fn a_snapshot_and_the_log_after_it_are_replayed() {
+    let folder = fresh_folder();
+    let (mut disk, _) = open(&folder);
+    disk.replace_snapshot(&snapshot(3, 2)).expect("replaces");
+    disk.replace_log(&save(2, Some("n1")), &[entry(4, 2)])
+        .expect("replaces");
+    // Later saves go on in the new file
+    disk.save(None, &[entry(5, 2)]).expect("saves");
+    drop(disk);
+
+    let (_, saved) = open(&folder);
+    assert_eq!(saved.term, 2);
+    assert_eq!(saved.vote.as_deref(), Some("n1"));
+    assert_eq!(saved.snapshot, Some(snapshot(3, 2)));
+    assert_eq!(saved.log, vec![entry(4, 2), entry(5, 2)]);
+}
+
+#[test]
+fn a_log_from_before_the_snapshot_keeps_what_follows_a_matching_last_entry() {
+    let saved = log_then_snapshot(5, &snapshot(3, 1));
+
+    assert_eq!(saved.log, vec![entry(4, 1), entry(5, 1)]);
+}
+
+#[test]
+fn a_log_from_before_the_snapshot_is_dropped_when_its_entry_has_another_term() {
+    // Figure 13, rule 7: the entries after it belong to a log the leader's snapshot replaced
+    let saved = log_then_snapshot(5, &snapshot(3, 2));
+
+    assert_eq!(saved.log, vec![]);
+}
+
+#[test]
+fn a_log_from_before_the_snapshot_that_ends_before_it_is_dropped() {
+    let saved = log_then_snapshot(2, &snapshot(3, 1));
+
+    assert_eq!(saved.log, vec![]);
+}
+
+#[test]
+fn a_damaged_snapshot_is_an_error() {
+    for damage in [Some(8), None] {
+        let folder = fresh_folder();
+        let (mut disk, _) = open(&folder);
+        disk.replace_snapshot(&snapshot(3, 1)).expect("replaces");
+        drop(disk);
+        let path = folder.join("snapshot");
+        let mut bytes = std::fs::read(&path).expect("the snapshot reads");
+        match damage {
+            // A flipped byte
+            Some(at) => *bytes.get_mut(at).expect("a byte") ^= 0xff,
+            // A cut end
+            None => bytes.truncate(bytes.len() - 1),
+        }
+        std::fs::write(&path, bytes).expect("the snapshot writes");
+
+        let error = Disk::open(&folder).err().expect("damage is an error");
+        assert!(error.contains("snapshot"), "got {error}");
+    }
+}
+
+#[test]
+fn a_log_that_starts_after_the_entry_following_the_snapshot_is_damage() {
+    let folder = fresh_folder();
+    let (mut disk, _) = open(&folder);
+    disk.replace_snapshot(&snapshot(3, 1)).expect("replaces");
+    disk.replace_log(&save(1, None), &[entry(9, 1)])
+        .expect("replaces");
+    drop(disk);
+
+    let error = Disk::open(&folder).err().expect("damage is an error");
+    assert!(error.contains("starts at index 9"), "got {error}");
 }

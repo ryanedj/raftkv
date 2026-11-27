@@ -73,7 +73,7 @@ function answer_waiting_client(entry, result, waiting_clients, waiting_forwards,
 function answer_clients_covered_by_snapshot(snapshot_last_index, waiting_clients, waiting_forwards):
     for (index, term) in waiting_clients where index <= snapshot_last_index:
         request = waiting_clients.remove((index, term))
-        reply(request, Error(13, "covered by a snapshot; it may have been applied"))
+        reply(request, Error(13, "a snapshot was loaded; it may have been applied"))
     for id in waiting_forwards:
         request = waiting_forwards.remove(id)
         reply(request, Error(13, "a snapshot was loaded; it may have been applied"))

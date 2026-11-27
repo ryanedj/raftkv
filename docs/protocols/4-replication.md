@@ -13,7 +13,7 @@ and the core's state: `term`, `log`, `commit_index`, the snapshot's `last_index`
 - [3. Election](3-election.md), step 3 (`adopt_higher_term`), at steps 2 and 5
 - [5. Commit rule](5-commit-rule.md), at step 5, and at the end of step 1 (in a single-node cluster no reply ever comes, and the leader's own copy is a majority)
 - [8. Snapshots](8-snapshots.md), at step 1, when the entry before `next_index` is inside the leader's snapshot
-- [9. Faster reads](9-faster-reads.md), at step 1 (a new round each tick) and step 5 (a reply confirms the round it echoes)
+- [9. Faster reads](9-faster-reads.md), at step 1 (a new round each tick), step 4 (a follower's commit index rose: its reads waiting for an index may be ready) and step 5 (a reply confirms the round it echoes)
 
 **Called by:**
 - [2. Node loop](2-node-loop.md), at step 2, for each tick, `AppendEntries` and `AppendReply`
@@ -32,14 +32,17 @@ function send_entries_to_followers(core, output):
         previous_index = core.next_index[follower] - 1
         new_entries = core.log from core.next_index[follower] to the end
         due_for_heartbeat = core.ticks_since_send[follower] >= heartbeat_interval
+        if previous_index < core.snapshot.last_index:
+            // a snapshot goes as often as a heartbeat, not on every tick
+            if due_for_heartbeat:
+                send_snapshot(core, follower, output)                 // calls 8
+                core.ticks_since_send[follower] = 0
+            continue
         if new_entries is empty and not due_for_heartbeat and not reads_waiting:
             continue
-        if previous_index < core.snapshot.last_index:
-            send_snapshot(core, follower, output)                     // calls 8
-        else:
-            output.send.add(follower, AppendEntries(core.term, core.me,
-                                                    previous_index, term_at(core, previous_index),
-                                                    new_entries, core.commit_index, core.round))
+        output.send.add(follower, AppendEntries(core.term, core.me,
+                                                previous_index, term_at(core, previous_index),
+                                                new_entries, core.commit_index, core.round))
         core.ticks_since_send[follower] = 0
     advance_commit_index(core, output)                                // calls 5
 
@@ -76,6 +79,7 @@ function on_append_entries(core, from, request, output):
     if new_commit_index > core.commit_index:
         output.committed = core.log from core.commit_index + 1 to new_commit_index
         core.commit_index = new_commit_index
+        release_indexed_reads(core, output)                           // calls 9
     output.send.add(from, AppendReply(core.term, request.round, Accepted, last_sent_index))
 
 
@@ -92,9 +96,11 @@ function on_append_reply(core, from, reply, output):
         commit_before = core.commit_index
         advance_commit_index(core, output)                            // calls 5
         if core.commit_index > commit_before:
-            // every follower is due at the next tick, which carries the new commit index
+            // every follower is due at the next tick, which carries the new commit index,
+            // except one behind the snapshot, whose snapshot goes once per heartbeat
             for follower in core.peers:
-                core.ticks_since_send[follower] = heartbeat_interval
+                if core.next_index[follower] > core.snapshot.last_index:
+                    core.ticks_since_send[follower] = heartbeat_interval
     else if reply.previous_index == core.next_index[from] - 1:
         // skip back over every entry of ours whose term is larger than the follower's at its hint
         probe = reply.hint_index
@@ -103,7 +109,7 @@ function on_append_reply(core, from, reply, output):
         core.next_index[from] = max(1, min(core.next_index[from] - 1, probe + 1))
 ```
 
-`term_at(core, index)` is the term of the entry at `index`, or the snapshot's `last_term` when `index` is the snapshot's `last_index`. `last_not_after_term(core, index, term)` is the last entry at or before `index` (and no later than the log's last) whose term is no greater than `term`, as its index and term, or 0 and 0 when there is none. `last_index(core)` is the index of the last log entry, or the snapshot's `last_index` when the log after it is empty. `heartbeat_interval` is H (DESIGN, Time and randomness). `round` is the leader's round for the faster reads ([9. Faster reads](9-faster-reads.md)): every request carries it and every reply echoes it, accepted or refused. A refused follower gets its next request at the next tick, by step 1.
+`term_at(core, index)` is the term of the entry at `index`, or the snapshot's `last_term` when `index` is the snapshot's `last_index`. `last_not_after_term(core, index, term)` is the last entry at or before `index` (and no later than the log's last) whose term is no greater than `term`, as its index and term, or 0 and 0 when there is none. An index the snapshot covers counts only as the snapshot's last entry: when the scan reaches it and its term is larger, the result is 0 and 0, so the leader's next index falls into its snapshot and step 1 sends the snapshot. `last_index(core)` is the index of the last log entry, or the snapshot's `last_index` when the log after it is empty. `heartbeat_interval` is H (DESIGN, Time and randomness). `round` is the leader's round for the faster reads ([9. Faster reads](9-faster-reads.md)): every request carries it and every reply echoes it, accepted or refused. A refused follower gets its next request at the next tick, by step 1.
 
 A follower learns a commit only through the `commit_index` of a request. Without the last lines of step 5, a commit would reach the followers at the next request that carries entries, or at the next heartbeat, 1 s under Maelstrom, which is as long as a client waits. A follower that forwarded a client's request answers it only once it has applied the entry ([6. Client request](6-client-request.md)), so it would stall for up to that second whenever the log is idle. Making every follower due at the next tick bounds that wait to a tick and a round trip. etcd sends the new commit index at once, after `maybeCommit` (`bcastAppend`, `raft.go` L1542-L1546); here it goes at the next tick, with any new entries, as everything else does.
 

@@ -108,7 +108,7 @@ group while the node runs
       ref over Clients, Node : call 6. client request: answer the forwards still waiting (step 6), once the entries above are applied
     end
 
-    opt if the log is long enough
+    opt if the log is long enough and something new was applied
 
       rnote over Node #d1d5ef
         7. take a snapshot

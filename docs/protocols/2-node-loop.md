@@ -7,13 +7,13 @@
 - `inputs`: the receiving end of the channel the handler feeds with every message after `init` (1, step 5): the other nodes' Raft messages and the clients' requests
 - `runtime`: `maelstrom-node`'s runtime, to send and reply through
 
-**Output:** none: the loop runs on a thread of its own until `inputs` closes, once stdin has closed ([1. Node startup](1-node-startup.md), step 6), or until the node exits, when Maelstrom kills it at the end of a test, a save fails (step 4), or a message from another node or a send can only be a bug (steps 1 and 5).
+**Output:** none: the loop runs on a thread of its own until `inputs` closes, once stdin has closed ([1. Node startup](1-node-startup.md), step 6), or until the node exits, when Maelstrom kills it at the end of a test, a save fails (steps 4 and 7), or a message from another node or a send can only be a bug (steps 1 and 5).
 
 **Calls:**
 - [6. Client request](6-client-request.md), at steps 1 and 2 for each client request, at step 6 for each applied entry and, once they are applied, when the core's term changed, and at step 1 when `inputs` closes
 - [7. Apply to the map](7-apply.md), at step 6
 - [8. Snapshots](8-snapshots.md), at step 7, and at steps 3 and 6 when the core installed a snapshot sent by the leader
-- [9. Faster reads](9-faster-reads.md), at step 1 for a read when the read index switch is on, and at step 6 to answer reads
+- [9. Faster reads](9-faster-reads.md), at step 1 for a read when the read index switch is on, at step 2 through `core.step` for a `ReadIndex` or `ReadIndexReply`, and at step 6 to answer reads
 
 **Called by:** [1. Node startup](1-node-startup.md), at step 4; step 6 waits for it to end.
 
@@ -91,11 +91,11 @@ function run_node_loop(core, map, disk, inputs, runtime):
             answer_forwards_when_term_changes(waiting_forwards)           // calls 6
 
         // 7. Take a snapshot
-        if core.log_length() > snapshot_threshold:
+        if core.log_length() > snapshot_threshold and core.commit_index > core.snapshot_last_index():
             take_snapshot(core, map, disk)                                // calls 8
 ```
 
-`core.step` sends each input to its protocol: a `Tick` to [4. Replication](4-replication.md), step 1, when leading, otherwise to [3. Election](3-election.md), step 1; `RequestVote` and `VoteReply` to 3; `AppendEntries` and `AppendReply` to 4; `InstallSnapshot` to [8. Snapshots](8-snapshots.md); `Compacted` to 8; `Propose` to the leader's log, or as a `Forward` to the leader it knows when following; `Forward` to [6. Client request](6-client-request.md), step 4; `Read` to [9. Faster reads](9-faster-reads.md).
+`core.step` sends each input to its protocol: a `Tick` to [4. Replication](4-replication.md), step 1, when leading, otherwise to [3. Election](3-election.md), step 1; `RequestVote` and `VoteReply` to 3; `AppendEntries` and `AppendReply` to 4; `InstallSnapshot` to [8. Snapshots](8-snapshots.md); `Compacted` to 8; `Propose` to the leader's log, or as a `Forward` to the leader it knows when following; `Forward` to [6. Client request](6-client-request.md), step 4; `Read`, `ReadIndex` and `ReadIndexReply` to [9. Faster reads](9-faster-reads.md).
 
 `output.proposed` is the index and term of the entry a proposal appended, or none when the core doesn't lead. `output.forwarded` is the id a proposal was forwarded under, or none, and both are none when no leader is known. `output.install` is a snapshot from the leader that the core installed, saved before anything is sent, loaded into the map before any later entry is applied. `disk.save` appends a term-and-vote record if they changed, then the new entries, which replace any entries from their index on when the log is replayed (DESIGN, On-disk format). Under Maelstrom, `tick_interval` is 50 ms and `snapshot_threshold` 100 entries (DESIGN, Time and randomness).
 
