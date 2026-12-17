@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use crate::step::Core;
-use crate::types::Output;
+use crate::types::{Index, Output};
 
 impl<C: Clone, S: Clone> Core<C, S> {
     pub(crate) fn advance_commit_index(&mut self, output: &mut Output<C, S>) {
@@ -26,11 +26,19 @@ impl<C: Clone, S: Clone> Core<C, S> {
         }
 
         // 3. Everything up to it is committed
+        self.commit_through(majority_index, output);
+
+        // 9, step 4. A higher commit index can make a read ready
+        self.release_ready_reads(output);
+    }
+
+    /// Commits every entry after the commit index, up to and including "index".
+    pub(crate) fn commit_through(&mut self, index: Index, output: &mut Output<C, S>) {
         let committed = self
             .log
-            .get(self.position(self.commit_index + 1)..=self.position(majority_index))
+            .get(self.position(self.commit_index + 1)..=self.position(index))
             .unwrap_or_default();
         output.committed.extend_from_slice(committed);
-        self.commit_index = majority_index;
+        self.commit_index = index;
     }
 }

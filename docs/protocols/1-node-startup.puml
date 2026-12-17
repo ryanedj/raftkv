@@ -23,7 +23,8 @@ note over R, Disk
 given what this node saved before, possibly nothing:
 <latex>t</latex> its term, <latex>v</latex> its vote, <latex>P</latex> its snapshot (the map up to entry <latex>P.\mathtt{index}</latex>, of term <latex>P.\mathtt{term}</latex>), <latex>L</latex> its log after it;
 <latex>P = \emptyset</latex> an empty map, with <latex>P.\mathtt{index} = P.\mathtt{term} = 0</latex>; the runtime handles each message in a task of its own;
-stdin reaches the runtime through a thread of the node's own
+stdin reaches the runtime through a thread of the node's own; the node was started with the read-index flag and a folder, each optional, checked before anything else:
+any other argument that starts with two dashes, or a second folder, ends the node before it reads stdin; <latex>\mathit{ri}</latex> the read switch, on with the flag and off without
 end note
 
 M -> R : init: node_id, node_ids
@@ -71,7 +72,7 @@ else
   H -> Map : <latex>P</latex>
   H -> Core : <latex>\mathtt{me}, \mathtt{peers}, s, t, v, P, L</latex>
 
-  ref over H, Disk : call 2. node loop, on a thread of its own, reading <latex>I</latex>
+  ref over H, Disk : call 2. node loop, on a thread of its own, reading <latex>I</latex>, with the read switch <latex>\mathit{ri}</latex>
 
   H --> R : ok
   R --> M : init_ok
@@ -99,7 +100,7 @@ else
   end rnote
 
   rnote over R #ffffff
-    close <latex>\scriptstyle I</latex>; wait until the loop has handled every <latex>\scriptstyle m</latex> in <latex>\scriptstyle I</latex>, answered 13 (indefinite error, it may be applied) to each client still waiting (6), and returned (2), then for the runtime's last sends
+    close <latex>\scriptstyle I</latex>; wait until the loop has handled every <latex>\scriptstyle m</latex> in <latex>\scriptstyle I</latex>, answered 13 (indefinite error, it may be applied) to each client still waiting (6) and 11 to each read waiting for a read index (9), and returned (2), then for the runtime's last sends
   end rnote
 
   R --> M : the answers, then the node exits

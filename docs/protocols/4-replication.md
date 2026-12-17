@@ -33,10 +33,15 @@ function send_entries_to_followers(core, output):
         new_entries = core.log from core.next_index[follower] to the end
         due_for_heartbeat = core.ticks_since_send[follower] >= heartbeat_interval
         if previous_index < core.snapshot.last_index:
-            // a snapshot goes as often as a heartbeat, not on every tick
+            // a snapshot goes as often as a heartbeat (reads_waiting: step 1's `start_round`)
             if due_for_heartbeat:
                 send_snapshot(core, follower, output)                 // calls 8
                 core.ticks_since_send[follower] = 0
+            else if reads_waiting:
+                // the round goes in an empty request at the snapshot's last entry
+                output.send.add(follower, AppendEntries(core.term, core.me,
+                                                        core.snapshot.last_index, core.snapshot.last_term,
+                                                        [], core.commit_index, core.round))
             continue
         if new_entries is empty and not due_for_heartbeat and not reads_waiting:
             continue
@@ -61,7 +66,9 @@ function on_append_entries(core, from, request, output):
                            and term_at(core, request.previous_index) == request.previous_term)
     if request.term != core.term or not previous_matches:
         (hint_index, hint_term) = last_not_after_term(core, request.previous_index, request.previous_term)
-        output.send.add(from, AppendReply(core.term, request.round, Refused,
+        // a request of a term this node has passed says nothing of its sender's leadership now
+        round = request.round if request.term == core.term else 0
+        output.send.add(from, AppendReply(core.term, round, Refused,
                                           request.previous_index, hint_index, hint_term))
         return
 
@@ -109,7 +116,9 @@ function on_append_reply(core, from, reply, output):
         core.next_index[from] = max(1, min(core.next_index[from] - 1, probe + 1))
 ```
 
-`term_at(core, index)` is the term of the entry at `index`, or the snapshot's `last_term` when `index` is the snapshot's `last_index`. `last_not_after_term(core, index, term)` is the last entry at or before `index` (and no later than the log's last) whose term is no greater than `term`, as its index and term, or 0 and 0 when there is none. An index the snapshot covers counts only as the snapshot's last entry: when the scan reaches it and its term is larger, the result is 0 and 0, so the leader's next index falls into its snapshot and step 1 sends the snapshot. `last_index(core)` is the index of the last log entry, or the snapshot's `last_index` when the log after it is empty. `heartbeat_interval` is H (DESIGN, Time and randomness). `round` is the leader's round for the faster reads ([9. Faster reads](9-faster-reads.md)): every request carries it and every reply echoes it, accepted or refused. A refused follower gets its next request at the next tick, by step 1.
+`term_at(core, index)` is the term of the entry at `index`, or the snapshot's `last_term` when `index` is the snapshot's `last_index`. `last_not_after_term(core, index, term)` is the last entry at or before `index` (and no later than the log's last) whose term is no greater than `term`, as its index and term, or 0 and 0 when there is none. An index the snapshot covers counts only as the snapshot's last entry: when the scan reaches it and its term is larger, the result is 0 and 0, so the leader's next index falls into its snapshot and step 1 sends the snapshot. `last_index(core)` is the index of the last log entry, or the snapshot's `last_index` when the log after it is empty. `heartbeat_interval` is H (DESIGN, Time and randomness). `round` is the leader's round for the faster reads ([9. Faster reads](9-faster-reads.md)): every request carries it and every reply echoes it, accepted or refused, except the refusal of a request from a term this node has passed, which carries 0. That reply carries this node's higher term, and the sender may have won that very term since: it would take a round of its old leadership, echoed late, for one of its current term, and confirm a read no majority confirmed (the simulation found this, seed 61 on 3 nodes). A refused follower gets its next request at the next tick, by step 1.
+
+A follower behind the snapshot would otherwise take no part in a round: its snapshot goes once per heartbeat. With a read waiting, it gets an empty request at the snapshot's last entry on each tick that doesn't carry the snapshot, so it can echo the round. It accepts if it holds that entry, with the snapshot's last index as its `match_index`, which moves its next index past the snapshot as for any acceptance. Otherwise it refuses, with a previous index above the leader's `next_index - 1` for it, so step 5 leaves its next index alone, and the snapshot still goes at the next heartbeat. The request doesn't reset `ticks_since_send`.
 
 A follower learns a commit only through the `commit_index` of a request. Without the last lines of step 5, a commit would reach the followers at the next request that carries entries, or at the next heartbeat, 1 s under Maelstrom, which is as long as a client waits. A follower that forwarded a client's request answers it only once it has applied the entry ([6. Client request](6-client-request.md)), so it would stall for up to that second whenever the log is idle. Making every follower due at the next tick bounds that wait to a tick and a round trip. etcd sends the new commit index at once, after `maybeCommit` (`bcastAppend`, `raft.go` L1542-L1546); here it goes at the next tick, with any new entries, as everything else does.
 

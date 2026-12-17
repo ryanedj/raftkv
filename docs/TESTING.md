@@ -173,6 +173,23 @@ Repeat the same workload on 5 nodes. CI only runs the three-node version, so thi
 bash scripts/lin-kv.sh --node-count 5 --concurrency 4n --rate 30 --time-limit 60 --nemesis partition --nemesis-interval 10 --test-count 10
 ```
 
+### Reads through a read index
+
+By default a `read` goes through the log, like a write. With the node's `--read-index` argument, a read goes through a read index instead ([9. Faster reads](protocols/9-faster-reads.md)). Maelstrom passes whatever follows `--` on its command line to each node, so add it at the end of any command above:
+
+```sh
+bash scripts/lin-kv.sh --node-count 3 --concurrency 4n --rate 30 --time-limit 60 --nemesis partition --nemesis-interval 10 --test-count 10 -- --read-index
+```
+
+Each run records which path it used. The store's `jepsen.log` has the line `launching <node> ["--read-index"]`, with no arguments for reads through the log, and each node's log starts with `Reads go through a read index` or `Reads go through the log`:
+
+```sh
+grep -h launching ~/.cache/raftkv-maelstrom/store/latest/jepsen.log | head -1
+grep -h "Reads go through" ~/.cache/raftkv-maelstrom/store/latest/node-logs/*.log
+```
+
+The node stops, before `init_ok`, on any other argument that starts with `--` and on a second folder, so a misspelled flag can't pass for the folder and leave a run on the wrong path. CI runs the three-node workload with each path.
+
 Both workloads must exit with code `0`. Under Maelstrom, a snapshot is taken when the log has more than 100 entries and something new has been applied since the last snapshot. Check the logs to see if the workloads exercised snapshot creation and installation.
 
 ### Running without the script
@@ -209,7 +226,7 @@ A valid run does not mean every request succeeded. Some operations fail by desig
 
 | Error | When it occurs |
 |---|---|
-| `11` | The node knows no leader, or a different entry replaced a client's uncommitted entry. |
+| `11` | The node knows no leader, or a different entry replaced a client's uncommitted entry. With a read index, also a read whose leader changed, or that was waiting when the node stopped: a read changes nothing, so the error is definite. |
 | `13` | The outcome is unknown, for example when a forwarded request crosses a change of term or a snapshot covers a pending request. |
 | `20` | The requested key does not exist. |
 | `22` | A `cas` request's expected value does not match the stored value. |
@@ -281,6 +298,7 @@ Each crate has one integration test binary (`tests/it/main.rs`), with one module
 - Election and log replication.
 - Commitment, including Figure 8 of the Raft paper replayed step by step.
 - Snapshots, including rules 6 and 7 of Figure 13.
+- Reads through a read index, step by step: a read waits for a round sent after it and for the no-op, a refusal of the leader's term confirms a round, a refusal of a term the follower has passed echoes round 0, a single node answers at once, and a follower asks its leader and answers once its commit index reaches the leader's index.
 - The seeded cluster simulation.
 
 The integration tests replay known scenarios step by step. The simulation exercises combinations of faults.
@@ -292,6 +310,7 @@ The integration tests replay known scenarios step by step. The simulation exerci
 - Log replay: each payload kind, replacing entries from a given index, and dropping a damaged last record.
 - Snapshot files: replaying the remaining log, handling a log from before the snapshot according to Figure 13's rules 6 and 7, rejecting damaged snapshots or gaps after them, and rebuilding the map on restart.
 - Snapshot handling: acknowledging and loading an installed snapshot, returning `13` to covered clients and waiting forwards, and not taking a snapshot of an uncommitted tail until something commits.
+- Reads: with `--read-index`, a single node answers reads without logging them, a leader of three answers once a peer echoes a later round, a follower sends `read_index` to its leader and answers from its own map, and a read with no leader, a changed term or a closed stdin gets `11`. Without it, a read is in the log. The [startup exits](protocols/1-node-startup.md) for an unknown argument and a second folder, and the switch and folder in either order.
 
 **Disk failures:** tests set `FAILPOINTS` on the running binary to make an append, sync or rename fail. With the `failpoints` feature enabled, they check that the node exits without sending the vote or acknowledgement that depends on the failed save (including acknowledgements of installed snapshots).
 
@@ -303,7 +322,7 @@ The simulation runs a cluster of Raft cores in one process without external depe
 - Pauses and resumes, including deliberate pauses of the leader.
 - Crashes and restarts that retain only synced state.
 
-Leaders receive unique commands while faults are active, so their logs can diverge partway through a term. Once faults stop, the cluster must elect a stable leader and commit a workload on every node.
+Leaders receive unique commands while faults are active, so their logs can diverge partway through a term. Clients also read at random nodes that run, through a read index. Once faults stop, the cluster must elect a stable leader and commit a workload on every node, and a read at each node must be answered.
 
 Each node's simulated state machine is the list of commands it has applied. It takes a snapshot when its log has more than 10 entries and something new has been applied since the last snapshot. Restarts load the saved snapshot and log.
 
@@ -318,6 +337,7 @@ Each node's simulated state machine is the list of commands it has applied. It t
 | Persistence | Saved state matches the requested saves. Terms and votes survive restarts. |
 | Forwarding | A proposal is forwarded if and only if the node follows a known leader. A command commits at only one index. |
 | Snapshots | A taken or installed snapshot matches the commands committed through its index and the term of its last entry. Later commits continue from the node's previous commit index or the installed snapshot's index. |
+| Reads | A read is answered or refused once, by the node it was sent to. Each read records the highest index committed on any node when it begins, and the node must have committed at least that far when it answers: a read returns the last write committed before it began, or a later one, from a leader or a follower, with pauses and partitions. A node that restarts forgets its reads. |
 
 **Checks across a seed sweep:** the sweep must exercise each of these at least once:
 
@@ -327,21 +347,20 @@ Each node's simulated state machine is the list of commands it has applied. It t
 - A log cut back partway through a term
 - A snapshot taken and a snapshot installed during faults
 - Restarts, including one from a snapshot
+- A read answered by a leader and one answered by a follower during faults, and a read refused
 
-**Once faults stop:** exactly one leader remains and all nodes converge to the same state.
+**Once faults stop:** exactly one leader remains, all nodes converge to the same state, and a read started at each node is answered, none refused. The reads of the faults may wait for good, since a lost reply leaves a follower's read waiting until its term changes.
+
+**Whether the read check can fail**, checked on 2026-11-28 and again on 2026-12-02 (output kept in the private notes, `notes/sources/runs/2026-12-02-read-check-teeth.md`) by breaking the code and reverting it: with the majority test of `release_ready_reads` switched off, the sweep fails on seed 0 with 3 nodes ("n2 answered read 73 at commit index 152, after 160 was committed before it began"), and with the round-0 rule of a refusal from a passed term reverted, on seed 61 with 3 nodes.
 
 ## Continuous integration
 
-GitHub Actions runs the formatting, Clippy and full Rust test commands from [Running the tests](#running-the-tests) on Ubuntu, and the Rust tests on Windows. It also runs the [three-node Maelstrom workload](#ci-workload-3-nodes).
+GitHub Actions runs the formatting, Clippy and full Rust test commands from [Running the tests](#running-the-tests) on Ubuntu, and the Rust tests on Windows. It also runs the [three-node Maelstrom workload](#ci-workload-3-nodes), twice in parallel: with reads through the log and [through a read index](#reads-through-a-read-index).
 
 CI does not run the full five-node workload or inspect node logs. You can use the log commands above or the `raft-maelstrom` skill to inspect a run. The skill runs one test per call, even with `--test-count N`.
 
 Each development step also has its own acceptance tests, listed in [DEVELOPMENT.md](DEVELOPMENT.md#build-order).
 
-## Planned for L7: faster reads
+## Comparing read latencies
 
-The read-index path is not yet implemented. When L7 is complete:
-
-- Add tests for [9. Faster reads](protocols/9-faster-reads.md) and a simulation check that a read returns the last write committed before the read began, or a later one, whether it starts on a leader or a follower. Include pauses in these tests.
-- Run the full Maelstrom workloads with both read paths (reads through the log and reads using a read index).
-- Compare their read latencies using Maelstrom's graphs, as described in [DESIGN.md](DESIGN.md).
+Run the [full workload](#ci-workload-3-nodes) once without and once with [`-- --read-index`](#reads-through-a-read-index). In the two stores I looked at (kept in the private notes), Maelstrom's `latency-raw.png` plots every operation as a point, with its own series for reads (`read ok`, `read fail`) but in colours close to the writes' and the cas', and `latency-quantiles.png` has two points per test, for every kind of operation together. To pool the reads of several stores, `notes/tools/read-latency.sh` (kept in the private notes) pairs each read's `:invoke` and `:ok` in `history.edn` and prints the median and the percentiles. The results of L7 are in [DESIGN.md](DESIGN.md#reads).

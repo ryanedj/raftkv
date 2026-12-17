@@ -8,7 +8,7 @@ use node::wire::Command;
 use raft::{Entry, Payload, Save, Snapshot};
 use serde_json::json;
 
-use crate::common::fresh_folder;
+use crate::common::{flip_byte, fresh_folder};
 
 fn entry(index: u64, term: u64) -> Entry<Command> {
     Entry {
@@ -30,14 +30,6 @@ fn save(term: u64, vote: Option<&str>) -> Save {
 
 fn open(folder: &Path) -> (Disk, Saved) {
     Disk::open(folder).expect("the log opens")
-}
-
-fn flip_byte(folder: &Path, from_start: Option<usize>) {
-    let path = folder.join("log");
-    let mut bytes = std::fs::read(&path).expect("the log reads");
-    let at = from_start.unwrap_or(bytes.len() - 1);
-    *bytes.get_mut(at).expect("a byte of the log") ^= 0xff;
-    std::fs::write(&path, bytes).expect("the log writes");
 }
 
 #[test]

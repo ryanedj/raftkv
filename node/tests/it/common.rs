@@ -28,6 +28,15 @@ fn lines_of(output: impl Read + Send + 'static) -> Receiver<String> {
     lines
 }
 
+/// Flips a byte of the saved log, the last one unless given its place.
+pub fn flip_byte(folder: &Path, from_start: Option<usize>) {
+    let path = folder.join("log");
+    let mut bytes = std::fs::read(&path).expect("the log reads");
+    let at = from_start.unwrap_or(bytes.len() - 1);
+    *bytes.get_mut(at).expect("a byte of the log") ^= 0xff;
+    std::fs::write(&path, bytes).expect("the log writes");
+}
+
 /// A new empty folder for one test, under Cargo's folder for integration tests' data.
 pub fn fresh_folder() -> PathBuf {
     static COUNT: AtomicU32 = AtomicU32::new(0);
@@ -50,8 +59,21 @@ impl RunningNode {
         working: &Path,
         failpoints: Option<&str>,
     ) -> RunningNode {
+        RunningNode::spawn_with(&[], log_folder, working, failpoints)
+    }
+
+    /// Like "spawn", with "arguments" before the log folder.
+    pub fn spawn_with(
+        arguments: &[&str],
+        log_folder: Option<&Path>,
+        working: &Path,
+        failpoints: Option<&str>,
+    ) -> RunningNode {
         let mut command = Command::new(env!("CARGO_BIN_EXE_node"));
-        command.args(log_folder).current_dir(working);
+        command
+            .args(arguments)
+            .args(log_folder)
+            .current_dir(working);
         match failpoints {
             Some(failpoints) => command.env("FAILPOINTS", failpoints),
             None => command.env_remove("FAILPOINTS"),
@@ -85,7 +107,17 @@ impl RunningNode {
 
     /// Sends "init" as "msg_id" 1 and waits for its "init_ok".
     pub fn start_in_cluster(node_ids: &[&str]) -> RunningNode {
-        let mut node = RunningNode::start();
+        RunningNode::start_in_cluster_with(&[], node_ids)
+    }
+
+    /// Like "start_in_cluster", with "arguments" given to the node.
+    pub fn start_in_cluster_with(arguments: &[&str], node_ids: &[&str]) -> RunningNode {
+        RunningNode::start_in(&fresh_folder(), arguments, node_ids)
+    }
+
+    /// Like "start_in_cluster_with", with the log in "folder", which may hold a saved log.
+    pub fn start_in(folder: &Path, arguments: &[&str], node_ids: &[&str]) -> RunningNode {
+        let mut node = RunningNode::spawn_with(arguments, Some(folder), &fresh_folder(), None);
         node.send(init(1, node_ids));
         let answer = node.receive();
         assert_eq!(answer.pointer("/body/type"), Some(&json!("init_ok")));
@@ -219,6 +251,12 @@ impl RunningNode {
         (status, rest)
     }
 
+    /// Closes stdin and checks that the node exits successfully.
+    pub fn stop_cleanly(self) {
+        let (status, _) = self.stop();
+        assert!(status.success());
+    }
+
     /// Waits for the node to exit, stdin still open, then returns its stderr.
     pub fn wait_for_exit(mut self) -> (ExitStatus, Vec<String>) {
         let status = exit_within_5s(&mut self.child);
@@ -265,4 +303,59 @@ pub fn client_request(msg_id: u64, mut body: Value) -> Value {
         .expect("a body is an object")
         .insert("msg_id".to_string(), json!(msg_id));
     json!({"src": "c1", "dest": "n0", "body": body})
+}
+
+pub const CLUSTER: [&str; 3] = ["n0", "n1", "n2"];
+
+pub fn from_peer(peer: &str, body: Value) -> Value {
+    json!({"src": peer, "dest": "n0", "body": body})
+}
+
+pub fn append_from_n1(term: u64, previous_index: u64, entries: Value, leader_commit: u64) -> Value {
+    from_peer(
+        "n1",
+        json!({"type": "append_entries", "term": term, "leader": "n1", "previous_index": previous_index,
+               "previous_term": if previous_index == 0 { 0 } else { 1 }, "entries": entries,
+               "leader_commit": leader_commit, "round": 0}),
+    )
+}
+
+pub fn ack_from_n1(term: u64, match_index: u64) -> Value {
+    ack_in_round_from_n1(term, 0, match_index)
+}
+
+/// n1's acknowledgement of a request the node sent in this round.
+pub fn ack_in_round_from_n1(term: u64, round: u64, match_index: u64) -> Value {
+    from_peer(
+        "n1",
+        json!({"type": "append_reply", "term": term, "round": round, "outcome": {"accepted": {"match_index": match_index}}}),
+    )
+}
+
+/// The node hears n1 lead term 1, which restarts its election timer, and answers.
+pub fn hear_n1_lead(node: &mut RunningNode) {
+    node.send(append_from_n1(1, 0, json!([]), 0));
+    assert_eq!(
+        node.receive().pointer("/body/type"),
+        Some(&json!("append_reply"))
+    );
+}
+
+/// The node hears n1 lead term 1, then gets a client's request: returns the id it forwarded the
+/// command to n1 under.
+pub fn forward_to_n1(node: &mut RunningNode, msg_id: u64, body: Value) -> u64 {
+    hear_n1_lead(node);
+    node.send(client_request(msg_id, body.clone()));
+    let sent =
+        node.receive_until(|message| message.pointer("/body/type") == Some(&json!("forward")));
+    assert_eq!(sent.pointer("/dest"), Some(&json!("n1")));
+    assert_eq!(sent.pointer("/body/term"), Some(&json!(1)));
+    assert_eq!(sent.pointer("/body/command"), Some(&body));
+    sent.pointer("/body/id")
+        .and_then(Value::as_u64)
+        .expect("a forward has an id")
+}
+
+pub fn forward_a_read_to_n1(node: &mut RunningNode, msg_id: u64) -> u64 {
+    forward_to_n1(node, msg_id, json!({"type": "read", "key": 1}))
 }

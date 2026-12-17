@@ -3,20 +3,15 @@
 // A failing seed replays with its trace:
 //   RAFT_SIM_SEED=7 cargo test -p raft sweep -- --nocapture
 
+mod checks;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Arguments;
 
 use oorandom::Rand32;
 use raft::{Index, NodeId, Role, Save, Term};
 
-use crate::common::{Config, Core, Entry, Input, Message, Output, Payload, Snapshot};
-
-fn command_of(entry: &Entry) -> Option<u64> {
-    match entry.payload {
-        Payload::Command(command) | Payload::Forwarded { command, .. } => Some(command),
-        Payload::NoOp => None,
-    }
-}
+use crate::common::{Config, Core, Entry, Input, Message, Snapshot, save};
 
 struct Packet {
     from: NodeId,
@@ -27,6 +22,7 @@ struct Packet {
 struct Cluster {
     // Names the run in a failed check
     label: String,
+    ids: Vec<NodeId>,
     tick: u64,
     rng: Rand32,
     trace: Option<Vec<String>>,
@@ -50,23 +46,61 @@ struct Cluster {
     saved_logs: BTreeMap<NodeId, Vec<Entry>>,
     ballots: BTreeMap<(NodeId, Term), NodeId>,
     elected: BTreeMap<Term, NodeId>,
-    cut_within_a_term: bool,
     // How far each node's steps reported committed or installed, its state machine (the commands
     // applied, in order), and the entry any node committed at each index
     commit_seen: BTreeMap<NodeId, Index>,
     applied: BTreeMap<NodeId, Vec<u64>>,
     chosen: BTreeMap<Index, Entry>,
-    committed_under_faults: bool,
-    restarted_with_entries: bool,
-    snapshot_taken: bool,
-    snapshot_installed_under_faults: bool,
-    restarted_from_snapshot: bool,
-    // The index each command was committed at, and whether any forwarded one was
+    // The index each command was committed at
     command_index: BTreeMap<u64, Index>,
-    forward_committed: bool,
+    // The reads in flight by node and id, each with the highest index committed anywhere when
+    // it began; the last id used, and the ids of the reads started once faults stopped
+    reads: BTreeMap<(NodeId, u64), Index>,
+    read_count: u64,
+    final_reads: BTreeSet<u64>,
+    // What happened that the sweep must see somewhere
+    seen: BTreeSet<&'static str>,
 }
 
 impl Cluster {
+    /// A node starts, or starts again from what it saved.
+    fn start(&mut self, node: &NodeId, saved: Save, snapshot: Option<Snapshot>, log: Vec<Entry>) {
+        let core = Core::new(Config {
+            me: node.clone(),
+            peers: self
+                .ids
+                .iter()
+                .filter(|peer| *peer != node)
+                .cloned()
+                .collect(),
+            seed: u64::from(self.rng.rand_u32()),
+            base_election_timeout: 10,
+            heartbeat_interval: 3,
+            term: saved.term,
+            vote: saved.vote,
+            snapshot,
+            log,
+        });
+        self.cores.insert(node.clone(), core);
+    }
+
+    /// The leader of the highest term, if any.
+    fn newest_leader(&self) -> Option<NodeId> {
+        self.cores
+            .iter()
+            .filter(|(_, core)| core.role() == Role::Leader)
+            .max_by_key(|(_, core)| core.term())
+            .map(|(leader, _)| leader.clone())
+    }
+
+    /// A client's read at a node that runs.
+    fn read_at(&mut self, node: &NodeId) {
+        self.read_count += 1;
+        let floor = self.chosen.keys().next_back().copied().unwrap_or(0);
+        self.reads.insert((node.clone(), self.read_count), floor);
+        self.step(node, Input::Read(self.read_count));
+    }
+
     fn chance(&mut self, per_thousand: u32) -> bool {
         self.rng.rand_range(0..1000) < per_thousand
     }
@@ -119,315 +153,18 @@ impl Cluster {
             self.step(&node, Input::Tick);
         }
     }
-
-    fn step(&mut self, node: &NodeId, input: Input) {
-        let core = self.cores.get_mut(node).expect("a node of the cluster");
-        let output = core.step(input.clone());
-        let (role, term, vote) = (core.role(), core.term(), core.vote().cloned());
-        let leader_known = core.leader().is_some();
-        if input != Input::Tick || output != Output::default() {
-            self.note(format_args!(
-                "{node} {input:?}: {role:?} in term {term}, {output:?}"
-            ));
-        }
-        let label = &self.label;
-
-        // A node's term never falls
-        let saved = self.saved.entry(node.clone()).or_insert(Save {
-            term: 0,
-            vote: None,
-        });
-        assert!(
-            term >= saved.term,
-            "{label}: {node} fell from term {} to {term}",
-            saved.term
-        );
-
-        // Nothing changes that the step didn't ask to save
-        if let Some(save) = &output.save {
-            *saved = save.clone();
-        }
-        assert_eq!(
-            (saved.term, &saved.vote),
-            (term, &vote),
-            "{label}: {node} has a term or vote it didn't save"
-        );
-
-        // One vote per term
-        if let Some(vote) = &vote {
-            let first = self
-                .ballots
-                .entry((node.clone(), term))
-                .or_insert_with(|| vote.clone());
-            assert_eq!(first, vote, "{label}: {node} voted twice in term {term}");
-        }
-
-        // One leader per term, over the whole run
-        if role == Role::Leader {
-            let first = self.elected.entry(term).or_insert_with(|| node.clone());
-            assert_eq!(first, node, "{label}: two leaders in term {term}");
-        }
-
-        // An installed snapshot is what was committed through its index, it moves the node's
-        // commit point, and replaces the saved snapshot and what it covers of the saved log
-        let saved_log = self.saved_logs.entry(node.clone()).or_default();
-        if let Some(install) = &output.install {
-            let seen = self.commit_seen.entry(node.clone()).or_default();
-            assert!(
-                install.last_index > *seen,
-                "{label}: {node} installed a snapshot through {} after committing {seen}",
-                install.last_index
-            );
-            assert_eq!(
-                install.data,
-                state_through(&self.chosen, install.last_index),
-                "{label}: {node} installed a snapshot that isn't what was committed through {}",
-                install.last_index
-            );
-            assert_eq!(
-                self.chosen
-                    .get(&install.last_index)
-                    .map(|chosen| chosen.term),
-                Some(install.last_term),
-                "{label}: {node} installed a snapshot with the wrong last term"
-            );
-            self.snapshot_installed_under_faults |= self.stormy;
-            *seen = install.last_index;
-            self.applied.insert(node.clone(), install.data.clone());
-            let saved_base = self
-                .saved_snapshots
-                .get(node)
-                .map_or(0, |snapshot| snapshot.last_index);
-            let covered = (install.last_index - saved_base) as usize;
-            if saved_log
-                .get(covered.wrapping_sub(1))
-                .is_some_and(|entry| entry.term == install.last_term)
-            {
-                saved_log.drain(..covered);
-            } else {
-                saved_log.clear();
-            }
-            self.saved_snapshots.insert(node.clone(), install.clone());
-        }
-
-        // The log holds what the steps asked to save, an entry replaces all from its index on
-        let saved_base = self
-            .saved_snapshots
-            .get(node)
-            .map_or(0, |snapshot| snapshot.last_index);
-        if let Some(first) = output.entries.first() {
-            let kept = (first.index - 1 - saved_base) as usize;
-
-            // A leader only appends
-            if role == Role::Leader {
-                assert_eq!(kept, saved_log.len(), "{label}: {node} rewrote its log");
-            }
-
-            if let (Some(before), Some(cut)) =
-                (saved_log.get(kept.wrapping_sub(1)), saved_log.get(kept))
-            {
-                self.cut_within_a_term |= self.stormy && before.term == cut.term;
-            }
-            saved_log.truncate(kept);
-        }
-        saved_log.extend(output.entries.iter().cloned());
-        let log = self.cores.get(node).expect("a node of the cluster").log();
-        assert_eq!(saved_log, log, "{label}: {node} has a log it didn't save");
-
-        // Logs that share an entry agree on everything before it, over what both still hold
-        if !output.entries.is_empty() {
-            let base_of = |core: &Core| core.snapshot().map_or(0, |snapshot| snapshot.last_index);
-            let our_base = base_of(self.cores.get(node).expect("a node of the cluster"));
-            for (other, core) in &self.cores {
-                let start = our_base.max(base_of(core));
-                let (Some(ours), Some(theirs)) = (
-                    log.get((start - our_base) as usize..),
-                    core.log().get((start - base_of(core)) as usize..),
-                ) else {
-                    continue;
-                };
-                let shared = ours
-                    .iter()
-                    .zip(theirs)
-                    .rposition(|(ours, theirs)| ours.term == theirs.term);
-                if let Some(last) = shared {
-                    assert_eq!(
-                        ours.get(..=last),
-                        theirs.get(..=last),
-                        "{label}: {node} and {other} share an entry but differ before it"
-                    );
-                }
-            }
-        }
-
-        // A proposal is placed when the node leads, forwarded when it follows a known leader, and
-        // dropped otherwise
-        if matches!(input, Input::Propose(_)) {
-            assert_eq!(
-                output.proposed.is_some(),
-                role == Role::Leader,
-                "{label}: {node} placed a proposal, or refused one, wrongly"
-            );
-            assert_eq!(
-                output.forwarded.is_some(),
-                role != Role::Leader && leader_known,
-                "{label}: {node} forwarded a proposal, or kept one, wrongly"
-            );
-        }
-
-        // What a node commits continues without a gap from where it was, equals what any node
-        // committed at that index, and stays in its log
-        let seen = self.commit_seen.entry(node.clone()).or_default();
-        let applied = self.applied.entry(node.clone()).or_default();
-        for entry in &output.committed {
-            assert_eq!(
-                entry.index,
-                *seen + 1,
-                "{label}: {node} committed index {} after {seen}",
-                entry.index
-            );
-            *seen = entry.index;
-            applied.extend(command_of(entry));
-            let first = self
-                .chosen
-                .entry(entry.index)
-                .or_insert_with(|| entry.clone());
-            assert_eq!(
-                first, entry,
-                "{label}: {node} committed a different entry at index {}",
-                entry.index
-            );
-            // A command is committed at one index only, a forward appended twice would break it
-            if let Payload::Command(command) | Payload::Forwarded { command, .. } = &entry.payload {
-                let index = *self.command_index.entry(*command).or_insert(entry.index);
-                assert_eq!(
-                    index, entry.index,
-                    "{label}: command {command} committed at indexes {index} and {}",
-                    entry.index
-                );
-            }
-            self.forward_committed |= matches!(entry.payload, Payload::Forwarded { .. });
-        }
-        let commit_index = self
-            .cores
-            .get(node)
-            .expect("a node of the cluster")
-            .commit_index();
-        assert_eq!(
-            commit_index, *seen,
-            "{label}: {node}'s commit index isn't what it reported committed or installed"
-        );
-        for entry in log.iter().take_while(|entry| entry.index <= commit_index) {
-            assert_eq!(
-                self.chosen.get(&entry.index),
-                Some(entry),
-                "{label}: {node} changed an entry it committed"
-            );
-        }
-        self.committed_under_faults |= self.stormy && !output.committed.is_empty();
-
-        for (to, message) in output.send {
-            // One draw: lost, duplicated, delayed long, or on time
-            let fate = if self.stormy {
-                self.rng.rand_range(0..1000)
-            } else {
-                999
-            };
-            let hop = self.rng.rand_range(1..4);
-            let delays = match fate {
-                0..50 => vec![],
-                50..80 => vec![hop, self.rng.rand_range(1..4)],
-                80..110 => vec![self.rng.rand_range(10..50)],
-                _ => vec![hop],
-            };
-            for delay in delays {
-                let arrival = self.tick + u64::from(delay);
-                self.arrivals.entry(arrival).or_default().push(Packet {
-                    from: node.clone(),
-                    to: to.clone(),
-                    message: message.clone(),
-                });
-            }
-        }
-
-        // 7. A node snapshots once its log is long enough and it applied something new
-        let core = self.cores.get(node).expect("a node of the cluster");
-        let base = core.snapshot().map_or(0, |snapshot| snapshot.last_index);
-        let commit_index = core.commit_index();
-        // N = 10
-        if core.log().len() > 10 && commit_index > base {
-            let last_term = self
-                .chosen
-                .get(&commit_index)
-                .expect("a committed entry")
-                .term;
-            let data = self.applied.get(node).cloned().unwrap_or_default();
-            let label = &self.label;
-            assert_eq!(
-                data,
-                state_through(&self.chosen, commit_index),
-                "{label}: {node} would snapshot a state that isn't what was committed"
-            );
-            let snapshot = Snapshot {
-                last_index: commit_index,
-                last_term,
-                data,
-            };
-            self.note(format_args!(
-                "{node} snapshots through index {commit_index}"
-            ));
-
-            // The node's disk takes the snapshot, then the log after it
-            self.saved_snapshots.insert(node.clone(), snapshot.clone());
-            let saved_log = self.saved_logs.entry(node.clone()).or_default();
-            saved_log.drain(..(commit_index - base) as usize);
-            let core = self.cores.get_mut(node).expect("a node of the cluster");
-            core.step(Input::Compacted(snapshot));
-            assert_eq!(
-                saved_log,
-                core.log(),
-                "{}: {node} has a log it didn't save after snapshotting",
-                self.label
-            );
-            self.snapshot_taken = true;
-        }
-    }
-}
-
-/// The commands committed through "through", in order, from what nodes reported committed.
-fn state_through(chosen: &BTreeMap<Index, Entry>, through: Index) -> Vec<u64> {
-    let entries: Vec<&Entry> = chosen.range(1..=through).map(|(_, entry)| entry).collect();
-    assert_eq!(entries.len() as Index, through, "an index nobody committed");
-    entries.into_iter().filter_map(command_of).collect()
 }
 
 /// Faults for a while, then none until a leader settles.
 fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
-    let mut rng = Rand32::new(seed);
     let ids: Vec<NodeId> = (0..nodes).map(|node| format!("n{node}")).collect();
-    let cores = ids
-        .iter()
-        .map(|me| {
-            let core = Core::new(Config {
-                me: me.clone(),
-                peers: ids.iter().filter(|peer| *peer != me).cloned().collect(),
-                seed: u64::from(rng.rand_u32()),
-                base_election_timeout: 10,
-                heartbeat_interval: 3,
-                term: 0,
-                vote: None,
-                snapshot: None,
-                log: Vec::new(),
-            });
-            (me.clone(), core)
-        })
-        .collect();
     let mut cluster = Cluster {
         label: format!("seed {seed} on {nodes} nodes"),
+        ids: ids.clone(),
         tick: 0,
-        rng,
+        rng: Rand32::new(seed),
         trace: traced.then(Vec::new),
-        cores,
+        cores: BTreeMap::new(),
         arrivals: BTreeMap::new(),
         stormy: true,
         island: BTreeSet::new(),
@@ -438,18 +175,19 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
         saved_logs: BTreeMap::new(),
         ballots: BTreeMap::new(),
         elected: BTreeMap::new(),
-        cut_within_a_term: false,
         commit_seen: BTreeMap::new(),
         applied: BTreeMap::new(),
         chosen: BTreeMap::new(),
-        committed_under_faults: false,
-        restarted_with_entries: false,
-        snapshot_taken: false,
-        snapshot_installed_under_faults: false,
-        restarted_from_snapshot: false,
         command_index: BTreeMap::new(),
-        forward_committed: false,
+        reads: BTreeMap::new(),
+        read_count: 0,
+        final_reads: BTreeSet::new(),
+        seen: BTreeSet::new(),
     };
+    // The generator's first draws seed the nodes, in order
+    for me in &ids {
+        cluster.start(me, save(0, None), None, Vec::new());
+    }
 
     for _ in 0..1000 {
         // The network splits or heals
@@ -472,13 +210,7 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
             paused.extend(ids.get(node).cloned());
         }
         if cluster.chance(10) {
-            let newest_leader = cluster
-                .cores
-                .iter()
-                .filter(|(_, core)| core.role() == Role::Leader)
-                .max_by_key(|(_, core)| core.term())
-                .map(|(leader, _)| leader.clone());
-            paused.extend(newest_leader);
+            paused.extend(cluster.newest_leader());
         }
         if paused != cluster.paused {
             cluster.note(format_args!("paused {paused:?}"));
@@ -488,20 +220,23 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
         // A node crashes and restarts from what its steps asked to save
         let crashed = cluster.rng.rand_range(0..nodes as u32) as usize;
         if let (Some(node), true) = (ids.get(crashed), cluster.chance(10)) {
-            let saved = cluster.saved.get(node).cloned().unwrap_or(Save {
-                term: 0,
-                vote: None,
-            });
+            let saved = cluster.saved.get(node).cloned().unwrap_or(save(0, None));
             let log = cluster.saved_logs.get(node).cloned().unwrap_or_default();
             let snapshot = cluster.saved_snapshots.get(node).cloned();
-            cluster.restarted_with_entries |= !log.is_empty();
-            cluster.restarted_from_snapshot |= snapshot.is_some();
+            if !log.is_empty() {
+                cluster.seen.insert("a node holding entries restarted");
+            }
+            if snapshot.is_some() {
+                cluster.seen.insert("a node restarted from a snapshot");
+            }
             cluster.note(format_args!(
                 "{node} restarts in term {} with {} entries after a snapshot through {}",
                 saved.term,
                 log.len(),
                 snapshot.as_ref().map_or(0, |snapshot| snapshot.last_index)
             ));
+            // The reads it held are gone with it
+            cluster.reads.retain(|(holder, _), _| holder != node);
             // It starts again from its snapshot, and commits again from the entry after it
             cluster.commit_seen.insert(
                 node.clone(),
@@ -513,18 +248,7 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
                     .as_ref()
                     .map_or_else(Vec::new, |snapshot| snapshot.data.clone()),
             );
-            let core = Core::new(Config {
-                me: node.clone(),
-                peers: ids.iter().filter(|peer| *peer != node).cloned().collect(),
-                seed: u64::from(cluster.rng.rand_u32()),
-                base_election_timeout: 10,
-                heartbeat_interval: 3,
-                term: saved.term,
-                vote: saved.vote,
-                snapshot,
-                log,
-            });
-            cluster.cores.insert(node.clone(), core);
+            cluster.start(node, saved, snapshot, log);
         }
 
         // A client asks a node that runs, only a leader keeps the command
@@ -535,6 +259,16 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
         {
             cluster.command += 1;
             cluster.step(node, Input::Propose(cluster.command));
+        }
+
+        // A client reads from a node that runs
+        let asked = cluster.rng.rand_range(0..nodes as u32) as usize;
+        if let Some(node) = ids
+            .get(asked)
+            .filter(|node| !cluster.paused.contains(*node))
+            && cluster.chance(300)
+        {
+            cluster.read_at(node);
         }
 
         cluster.advance();
@@ -551,13 +285,7 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
     let mut workload_left = 5;
     for _ in 0..400 {
         // A workload goes to the newest leader once there is one, then must commit everywhere
-        let newest_leader = cluster
-            .cores
-            .iter()
-            .filter(|(_, core)| core.role() == Role::Leader)
-            .max_by_key(|(_, core)| core.term())
-            .map(|(leader, _)| leader.clone());
-        if let (Some(leader), true) = (newest_leader, workload_left > 0) {
+        if let (Some(leader), true) = (cluster.newest_leader(), workload_left > 0) {
             cluster.command += 1;
             cluster.step(&leader, Input::Propose(cluster.command));
             workload_left -= 1;
@@ -577,20 +305,7 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
             })
             .collect();
         // The same last entry and the same state machine everywhere, all of it committed
-        let tips: BTreeSet<(Index, Term)> = cluster
-            .cores
-            .values()
-            .map(|core| {
-                core.log()
-                    .last()
-                    .map(|entry| (entry.index, entry.term))
-                    .or_else(|| {
-                        core.snapshot()
-                            .map(|snapshot| (snapshot.last_index, snapshot.last_term))
-                    })
-                    .unwrap_or_default()
-            })
-            .collect();
+        let tips: BTreeSet<(Index, Term)> = cluster.cores.values().map(Core::last_entry).collect();
         let states: BTreeSet<&Vec<u64>> = cluster.applied.values().collect();
         let everything_committed = cluster.cores.values().all(|core| {
             tips.iter()
@@ -609,7 +324,27 @@ fn simulate(seed: u64, nodes: usize, traced: bool) -> Cluster {
         };
         previous = views;
         if steady_ticks == 30 {
-            return cluster;
+            // A read at every node is answered, and none refused. The reads of the faults may
+            // wait for good: a lost reply leaves one waiting until its node's term changes
+            for node in &ids {
+                cluster.read_at(node);
+                cluster.final_reads.insert(cluster.read_count);
+            }
+            for _ in 0..60 {
+                cluster.advance();
+                if !cluster
+                    .reads
+                    .keys()
+                    .any(|(_, read_id)| cluster.final_reads.contains(read_id))
+                {
+                    return cluster;
+                }
+            }
+            panic!(
+                "{}: a read wasn't answered once faults stopped: {:?}",
+                cluster.label,
+                cluster.reads.keys().collect::<Vec<_>>()
+            );
         }
     }
     panic!("{}: no leader settled once faults stopped", cluster.label);
@@ -623,61 +358,39 @@ fn the_sweep_holds_on_3_and_5_nodes() {
     let seeds = replayed.map_or(0..150, |seed| seed..seed + 1);
 
     let mut most_elected = 0;
-    let mut cut_within_a_term = false;
-    let mut committed_under_faults = false;
-    let mut restarted_with_entries = false;
-    let mut forward_committed = false;
-    let mut snapshot_taken = false;
-    let mut snapshot_installed_under_faults = false;
-    let mut restarted_from_snapshot = false;
+    let mut seen = BTreeSet::new();
     for nodes in [3, 5] {
         for seed in seeds.clone() {
             let cluster = simulate(seed, nodes, replayed.is_some());
             most_elected = most_elected.max(cluster.elected.len());
-            cut_within_a_term |= cluster.cut_within_a_term;
-            committed_under_faults |= cluster.committed_under_faults;
-            restarted_with_entries |= cluster.restarted_with_entries;
-            forward_committed |= cluster.forward_committed;
-            snapshot_taken |= cluster.snapshot_taken;
-            snapshot_installed_under_faults |= cluster.snapshot_installed_under_faults;
-            restarted_from_snapshot |= cluster.restarted_from_snapshot;
+            seen.extend(cluster.seen);
         }
     }
 
-    // Several elections, a log cut back partway through a term, a restart, and snapshots taken,
-    // installed and restarted from, somewhere in the sweep
+    // Several elections, and each of these somewhere in the sweep: a log cut back partway
+    // through a term, a restart, snapshots taken, installed and restarted from, reads answered
+    // by a leader and by a follower while faults ran, and one refused
     assert!(
         replayed.is_some() || most_elected >= 5,
         "at most {most_elected} leaders in a run"
     );
-    assert!(
-        replayed.is_some() || cut_within_a_term,
-        "no log was cut back partway through a term"
-    );
-    assert!(
-        replayed.is_some() || committed_under_faults,
-        "nothing was committed while faults ran"
-    );
-    assert!(
-        replayed.is_some() || restarted_with_entries,
-        "no node holding entries restarted"
-    );
-    assert!(
-        replayed.is_some() || forward_committed,
-        "no forwarded command was committed"
-    );
-    assert!(
-        replayed.is_some() || snapshot_taken,
-        "no node took a snapshot"
-    );
-    assert!(
-        replayed.is_some() || snapshot_installed_under_faults,
-        "no snapshot was installed while faults ran"
-    );
-    assert!(
-        replayed.is_some() || restarted_from_snapshot,
-        "no node restarted from a snapshot"
-    );
+    for what in [
+        "a log was cut back partway through a term",
+        "something was committed while faults ran",
+        "a node holding entries restarted",
+        "a forwarded command was committed",
+        "a node took a snapshot",
+        "a snapshot was installed while faults ran",
+        "a node restarted from a snapshot",
+        "a leader answered a read while faults ran",
+        "a follower answered a read while faults ran",
+        "a read was refused",
+    ] {
+        assert!(
+            replayed.is_some() || seen.contains(what),
+            "never in the sweep: {what}"
+        );
+    }
 }
 
 #[test]

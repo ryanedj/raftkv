@@ -23,18 +23,23 @@ pub enum Answer {
     Error { code: u32, text: String },
 }
 
+impl Answer {
+    pub fn error(code: u32, text: impl Into<String>) -> Answer {
+        Answer::Error {
+            code,
+            text: text.into(),
+        }
+    }
+}
+
 impl Command {
     /// Protocol 6, step 1.
     pub fn from_request(request: &Message) -> Result<Command, Answer> {
         match request.get_type() {
-            "read" | "write" | "cas" => request.body.as_obj().map_err(|error| Answer::Error {
-                code: 12,
-                text: format!("malformed {}: {error}", request.get_type()),
+            "read" | "write" | "cas" => request.body.as_obj().map_err(|error| {
+                Answer::error(12, format!("malformed {}: {error}", request.get_type()))
             }),
-            other => Err(Answer::Error {
-                code: 10,
-                text: format!("{other} is not supported"),
-            }),
+            other => Err(Answer::error(10, format!("{other} is not supported"))),
         }
     }
 }

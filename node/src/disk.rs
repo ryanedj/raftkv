@@ -47,6 +47,19 @@ fn encode(record: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The bytes of the term and vote when given, then of the entries.
+fn encode_records(save: Option<&Save>, entries: &[Entry<Command>]) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let records = save
+        .map(|save| Record::TermAndVote(save.clone()))
+        .into_iter()
+        .chain(entries.iter().cloned().map(Record::Entry));
+    for record in records {
+        bytes.extend_from_slice(&encode(&record)?);
+    }
+    Ok(bytes)
+}
+
 /// The first record of "bytes": its JSON, its checksum, and what follows it. None when it is cut
 /// short.
 fn split_record(bytes: &[u8]) -> Option<(&[u8], u32, &[u8])> {
@@ -140,14 +153,7 @@ impl Disk {
 
     /// Appends the term and vote if changed, then the entries, and syncs once.
     pub fn save(&mut self, save: Option<&Save>, entries: &[Entry<Command>]) -> io::Result<()> {
-        let mut bytes = Vec::new();
-        let records = save
-            .map(|save| Record::TermAndVote(save.clone()))
-            .into_iter()
-            .chain(entries.iter().cloned().map(Record::Entry));
-        for record in records {
-            bytes.extend_from_slice(&encode(&record)?);
-        }
+        let bytes = encode_records(save, entries)?;
         fail::fail_point!("disk-append", |_| Err(io::Error::other(
             "injected: disk-append"
         )));
@@ -166,11 +172,7 @@ impl Disk {
     /// 8, step 2. Starts the log again with the term and vote and the entries after the snapshot,
     /// the same way.
     pub fn replace_log(&mut self, save: &Save, entries: &[Entry<Command>]) -> io::Result<()> {
-        let mut bytes = encode(&Record::TermAndVote(save.clone()))?;
-        for entry in entries {
-            bytes.extend_from_slice(&encode(&Record::Entry(entry.clone()))?);
-        }
-        replace_file(&self.folder, "log", &bytes)?;
+        replace_file(&self.folder, "log", &encode_records(Some(save), entries)?)?;
         self.file = OpenOptions::new()
             .append(true)
             .open(self.folder.join("log"))?;

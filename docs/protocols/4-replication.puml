@@ -18,7 +18,8 @@ end box
 note over L, F
 given for each node: <latex>t</latex> its term, <latex>\mathit{Log}</latex> its log, <latex>\mathit{last}</latex> its last index, <latex>c</latex> its commit index, <latex>s</latex> its snapshot's last index;
 <latex>\mathit{term}(i)</latex> the term of entry <latex>i</latex> (the snapshot's last term for <latex>i = s</latex>); for the leader, <latex>\mathit{next}[f]</latex> and <latex>\mathit{match}[f]</latex>;
-<latex>H</latex> the heartbeat interval, in ticks, each node's saves happen before anything it sends leaves (see 2)
+<latex>H</latex> the heartbeat interval, in ticks, each node's saves happen before anything it sends leaves (see 2);
+<latex>\rho</latex> the leader's round, one more on each tick, sent with each AppendEntries and echoed in its reply (read by 9)
 end note
 
 group on each tick, while l leads
@@ -34,14 +35,14 @@ group on each tick, while l leads
   alt if <latex>p < s</latex>
 
     rnote over L #ffffff
-      <latex>\scriptstyle \text{sent only if } H \text{ ticks since the last send to } f</latex>
+      <latex>\scriptstyle \text{sent only if } H \text{ ticks since the last send to } f;\ \ \text{otherwise, while a read waits (9): AppendEntries } (t, l, s, \mathit{term}(s), [\,], c, \rho)\text{, answered as below}</latex>
     end rnote
 
     ref over L, F : call 8. snapshots: InstallSnapshot
 
   else
 
-    L -> F : AppendEntries <latex>(t, l, p, \mathit{term}(p), E, c)</latex>
+    L -> F : AppendEntries <latex>(t, l, p, \mathit{term}(p), E, c, \rho)</latex>
 
     rnote over F #d1d5ef
       2. a leader of its term, or refuse
@@ -73,7 +74,7 @@ group on each tick, while l leads
 
       ref over F : call 9. faster reads: a rise of <latex>c_f</latex> releases the reads waiting for an index
 
-      F --> L : <latex>(t_f, \mathtt{ok}, m = p + |E|)</latex>
+      F --> L : <latex>(t_f, \rho, \mathtt{ok}, m = p + |E|)</latex>
 
     else
 
@@ -82,7 +83,11 @@ group on each tick, while l leads
         <latex>\scriptstyle h = \max\{\, j \leq \min(p, \mathit{last}_f) : \mathit{term}_f(j) \leq \mathit{term}(p) \,\} \cup \{0\},\quad \eta = \mathit{term}_f(h)</latex>
       end rnote
 
-      F --> L : <latex>(t_f, \mathtt{refused}, p, h, \eta)</latex>
+      rnote over F #ffffff
+        // a request of a passed term confirms no round: <latex>\scriptstyle \rho' = \rho \text{ if } t = t_f \text{, else } 0</latex>
+      end rnote
+
+      F --> L : <latex>(t_f, \rho', \mathtt{refused}, p, h, \eta)</latex>
 
     end
 

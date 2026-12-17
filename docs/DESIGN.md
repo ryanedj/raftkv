@@ -2,7 +2,7 @@
 
 A key-value store replicated with Raft, checked for linearizability by Maelstrom.
 
-Status: L6 done (forwarding and snapshots), last changed 2026-11-26.
+Status: L7 done (faster reads through a read index), last changed 2026-12-03.
 
 This document describes the scope of raftkv and explains its design decisions. See the [protocols](protocols/) for pseudocode and diagrams, [TESTING.md](TESTING.md) for tests and [DEVELOPMENT.md](DEVELOPMENT.md) for the implementation stages.
 
@@ -61,9 +61,9 @@ Before finalizing a protocol, I compare it with how the projects below handle th
 |---|---|---|
 | [The Raft paper](https://raft.github.io/raft.pdf) (Ongaro and Ousterhout, extended version) | The protocol | Figure 2, the commit rule (§5.4.2), snapshots (§7, Figure 13), reads without the log (§8) |
 | [etcd-io/raft](https://github.com/etcd-io/raft/tree/c51f010c851edd0dada5af41bafbf68e54617767) | The Go library behind etcd | Raft as a state machine with no I/O, time in ticks, election timeouts drawn in [E, 2E), replies to AppendEntries that carry an index. Not its unseeded random source |
-| [tikv/raft-rs](https://github.com/tikv/raft-rs/tree/ad13f3d90780f53aea2488c6a4b76c0d334bf136) | A Rust Raft derived from etcd's, behind TiKV | A message that depends on saved state leaves only after the save |
-| [hashicorp/raft](https://github.com/hashicorp/raft/tree/v1.8.0) | HashiCorp's Go Raft library | Two choices compared and not followed: commands as opaque bytes, and reads served only on the leader (`VerifyLeader`) |
-| [jackyzha0/miniraft](https://github.com/jackyzha0/miniraft/tree/c568b501b3051c9963fe99856b0b060b9f29f5c0) | A short Rust Raft written to be read | Ticks, a seeded RNG, inputs that return messages, a test cluster, Figure 8 as a test, a seeded simulation, a command as a type parameter. Not its map inside the core |
+| [tikv/raft-rs](https://github.com/tikv/raft-rs/tree/ad13f3d90780f53aea2488c6a4b76c0d334bf136) | A Rust Raft derived from etcd's, behind TiKV | A message that depends on saved state leaves only after the save, and one handler function per message type called from the step |
+| [hashicorp/raft](https://github.com/hashicorp/raft/tree/v1.8.0) | HashiCorp's Go Raft library | A struct per message handed whole to its handler (`appendEntries(rpc, cmd)`). Two choices compared and not followed: commands as opaque bytes, and reads served only on the leader (`VerifyLeader`) |
+| [jackyzha0/miniraft](https://github.com/jackyzha0/miniraft/tree/c568b501b3051c9963fe99856b0b060b9f29f5c0) | A short Rust Raft written to be read | Ticks, a seeded RNG, inputs that return messages, a test cluster, Figure 8 as a test, a seeded simulation, a command as a type parameter, a struct per message. Not its map inside the core |
 | [openraft](https://github.com/databendlabs/openraft/tree/v0.9.21) | A Rust Raft library | The command as a type parameter |
 | [eatonphil/raft-rs](https://github.com/eatonphil/raft-rs/tree/2167f65f6831ab3d29c6704762015c884d6afb2d) | A std-only Rust Raft over threads and TCP | The term and the vote in one checksummed, synced record. Not its page overwritten in place |
 | [etcd's write-ahead log](https://github.com/etcd-io/etcd/tree/v3.6.16/server/storage/wal) | How etcd keeps Raft's state on disk | One append-only log of checksummed records, replayed at startup, with a torn tail dropped |
@@ -209,7 +209,7 @@ Each record contains:
 | Checksum | Little-endian `u32`, CRC-32 via `crc32fast`, the most used CRC crate on crates.io |
 | Payload | JSON via `serde_json` |
 
-`serde_json` is already needed for Maelstrom. Keys and values retain their JSON representation, and the log payloads can be read in a text viewer. The log directory is normally supplied as the node's first argument. In Maelstrom runs, which supply no such argument, the node creates a temporary per-node directory (see [TESTING.md](TESTING.md#running-maelstrom)). A dropped tail is truncated before another append.
+`serde_json` is already needed for Maelstrom. Keys and values retain their JSON representation, and the log payloads can be read in a text viewer. The log directory is normally supplied as the node's folder argument (`node [--read-index] [FOLDER]`). In Maelstrom runs, which supply no such argument, the node creates a temporary per-node directory (see [TESTING.md](TESTING.md#running-maelstrom)). A dropped tail is truncated before another append.
 
 **Sync behavior.** The file uses `sync_data` (`FlushFileBuffers` on Windows, as with `sync_all`). New log directories and their parent are synced as well. Term and vote are always saved together, as recommended by the Antithesis post.
 
@@ -221,17 +221,34 @@ This format keeps term and vote together and handles conflicting entries by appe
 
 `InstallSnapshot` sends the whole snapshot in one message, as in etcd and MIT's Raft lab. The test map is small enough that chunking, partial files and resend offsets are unnecessary. See [snapshots](protocols/8-snapshots.md).
 
-### Reads (planned for L7)
+### Reads
 
-**Read index.** The planned design follows the paper (§8) and etcd's default `ReadOnlySafe`. The leader must have committed its current-term no-op, confirmed its leadership with a majority after the read arrived, and applied everything committed before the read. It can then answer from its map.
+**The switch.** A node answers reads through the log, like writes, unless it is started with `--read-index`. The flag is an argument of the node (`node [--read-index] [FOLDER]`), given to Maelstrom after `--` (`scripts/lin-kv.sh … -- --read-index`). Maelstrom passes what follows `--` to each node and logs it, so each run's `jepsen.log` shows which path it ran, which matters for the latency comparison. An environment variable would have reached the node as well, but no store records it, and one left set in a shell carries into the next run. Any other argument starting with `--`, and a second folder, stop the node before it reads stdin, otherwise a typo would be taken for the folder and the run would read through the log without a word.
+
+**Read index.** The design follows the paper (§8) and etcd's default `ReadOnlySafe`. The leader must have committed its current-term no-op, confirmed its leadership with a majority after the read arrived, and applied everything committed before the read. It can then answer from its map.
 
 I chose read index because it does not rely on clocks. A lease saves a round trip but can allow stale reads if a leader pauses longer than the lease, as the paper and etcd discuss. The simulation includes pauses to test this case.
+
+**Rounds.** The leader counts its ticks as rounds. Each `AppendEntries` carries the round, each reply echoes it, and a read waits for a majority to echo a round sent after the read arrived. With a read waiting, every follower gets a request on each tick, a heartbeat if it lacks nothing, and a follower behind the snapshot an empty request at the snapshot's last entry, since its snapshot goes only once per heartbeat. etcd's confirming heartbeat likewise goes to every peer whatever its state. A reply to a request of a term the replier has passed echoes round 0. Without that, a delayed request of a node's old leadership would be refused with the replier's term, which may be the very term the node has won since, and its round would confirm a read of the new leadership that no majority confirmed. The simulation found this on seed 61 with 3 nodes. A single-node cluster is its own majority and gets no reply, so its reads are checked as soon as they are queued.
 
 **Follower reads.** A follower sends a `ReadIndex` request to its last known leader. The leader confirms its leadership in the next round and returns the index. The follower answers from its own map once it has applied through that index.
 
 - No known leader: definite error `11`.
-- Term changes during a pending read: definite error `11`, since reads change nothing.
+- Term changes during a pending read: definite error `11`, since reads change nothing. So does a node that stops with a read waiting.
 - Lost request or reply: the read waits for a term change or for the client to give up, as with forwarded requests.
+
+**Latency.** The chapter's last run (60 s, partitions every 10 s, 10 tests), pooled over the tests, one run per cell, measured from Maelstrom's `history.edn`:
+
+| Nodes | Reads through | Ok reads | Median | 90th percentile | 99th percentile |
+|---|---|---|---|---|---|
+| 3 | the log | 3314 | 66.2 ms | 100.9 ms | 110.5 ms |
+| 3 | a read index | 3317 | 32.6 ms | 53.5 ms | 61.8 ms |
+| 5 | the log | 2715 | 72.4 ms | 101.5 ms | 109.3 ms |
+| 5 | a read index | 2931 | 33.6 ms | 54.3 ms | 104.3 ms |
+
+The index rows are from the runs after the last change to the protocol (a follower behind the snapshot also takes part in a round). Before it, the same two runs gave a median of 34.0 ms on 3 nodes and 32.4 ms on 5, and 99th percentiles of 85.0 and 61.0 ms.
+
+A read through the index takes about half as long at the median. Partitions are random in each run, so the number of reads refused or timed out differs between runs by more than the paths do, and the tail (the maximum is 0.5 to 1 s on every row) comes from a few reads around partitions. I read the halving as a read through the log waiting for a tick, a commit round trip and a second tick, and one through the index for a tick and a round trip. Maelstrom's graphs don't separate it, in `latency-raw.png` every operation is a point, with reads in the same colour as writes and cas, and `latency-quantiles.png` has two points per test, with every kind of operation and the refusals in the medians, so I took the numbers from the histories. The quantile graphs I looked at point the same way (lower medians with the index).
 
 This follows etcd's forwarded `MsgReadIndex` approach. I considered three alternatives:
 
@@ -269,7 +286,7 @@ The protocols are in `docs/protocols/`. The `.puml` sequence diagrams are the re
 - 6. Client request: [diagram](protocols/6-client-request.puml), [pseudo code](protocols/6-client-request.md). A follower forwards to its leader, and a forward is deduplicated by id for the leader's term. The paper's serial numbers guard against client retries. Maelstrom clients do not retry requests
 - 7. Apply to the map: [pseudo code](protocols/7-apply.md), no diagram (step 6 of 2)
 - 8. Snapshots: [diagram](protocols/8-snapshots.puml), [pseudo code](protocols/8-snapshots.md). Every node snapshots its own map, as in the paper (§7) and MIT's lab
-- 9. Faster reads: [diagram](protocols/9-faster-reads.puml), [pseudo code](protocols/9-faster-reads.md). The confirming round goes out on the next tick and covers pending reads from the leader and followers. A switch keeps reads through the log (6) so the two can be measured
+- 9. Faster reads: [diagram](protocols/9-faster-reads.puml), [pseudo code](protocols/9-faster-reads.md). The confirming round goes out on the next tick and covers pending reads from the leader and followers. The switch is the node's `--read-index` argument, and without it reads go through the log (6), so the two can be measured
 
 ## Development
 
@@ -280,7 +297,7 @@ raftkv is built in steps L0 to L7, in Maelstrom's order, each reviewed against t
 - `cargo test --locked --workspace --all-features` passes on Windows and under WSL, including Figure 8 and the simulation's sweep on 3 and 5 nodes, and a failing seed replays the same run.
 - Maelstrom v0.2.4's `lin-kv` passes the chapter's last run on 3 and 5 nodes, with reads through the log and with read index.
 - The failing-file tests and the simulation's restarts show that no node sends a vote or an acknowledgement before what it depends on is synced.
-- The latency of reads through the log and with read index is compared in the write-up, from Maelstrom's graphs.
+- The latency of reads through the log and with read index is compared in the table of Reads, from Maelstrom's histories, with its graphs looked at.
 
 ## Later versions
 

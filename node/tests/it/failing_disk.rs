@@ -33,7 +33,7 @@ fn a_failed_append_of_a_vote_exits_without_the_vote_reply() {
 fn a_failed_rename_of_an_installed_snapshot_exits_without_the_append_reply() {
     let mut node = start_failing("disk-rename=return");
     node.send(json!({"src": "n1", "dest": "n0", "body": {
-        "type": "install_snapshot", "term": 1, "leader": "n1",
+        "type": "install_snapshot", "term": 1, "leader": "n1", "round": 0,
         "snapshot": {"last_index": 3, "last_term": 1, "data": [[1, 2]]},
     }}));
 
@@ -51,7 +51,7 @@ fn a_failed_sync_of_an_entry_exits_without_the_append_reply() {
     let mut node = start_failing("disk-sync=return");
     node.send(json!({"src": "n1", "dest": "n0", "body": {
         "type": "append_entries", "term": 1, "leader": "n1", "previous_index": 0,
-        "previous_term": 0, "leader_commit": 0,
+        "previous_term": 0, "leader_commit": 0, "round": 0,
         "entries": [{"index": 1, "term": 1, "payload": "no_op"}],
     }}));
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the node, runs Maelstrom's lin-kv test on it, then prints the verdict, the partitions
 # and the node logs. Options go to "maelstrom test", with none, the Raft chapter's single-node
-# run. From Git Bash, it runs itself again under WSL.
+# run. What follows "--" goes to each node, as "-- --read-index" for reads through a read
+# index. From Git Bash, it runs itself again under WSL.
 # Exit code: Maelstrom's (0 valid, 1 invalid, 2 unknown), or 3 when the run couldn't happen,
 # another run being in progress included.
 

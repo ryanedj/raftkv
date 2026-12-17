@@ -2,6 +2,7 @@
 
 pub mod disk;
 pub mod map;
+mod node_loop;
 mod startup;
 pub mod wire;
 

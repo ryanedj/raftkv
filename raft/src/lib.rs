@@ -4,14 +4,19 @@
 
 extern crate alloc;
 
+mod client;
 mod commit;
 mod election;
+mod log;
+mod reads;
 mod replication;
+mod snapshots;
 mod step;
 mod types;
 
 pub use step::{Config, Core};
 pub use types::{
-    AppendOutcome, Entry, Index, Input, Message, NodeId, Output, Payload, Role, Save, Snapshot,
-    Term, Ticks,
+    AppendEntries, AppendOutcome, AppendReply, Entry, Forward, Index, Input, InstallSnapshot,
+    Message, NodeId, Output, Payload, ReadIndex, ReadIndexReply, RequestVote, Role, Round, Save,
+    Snapshot, Term, Ticks, VoteReply,
 };

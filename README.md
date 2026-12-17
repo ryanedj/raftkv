@@ -4,7 +4,7 @@ A key-value store written in Rust, replicated with Raft and checked for lineariz
 
 This project was created as a learning exercise and is not intended for production use.
 
-**Status:** L6 complete (client forwarding and snapshots). Faster reads through a read index (L7) remain.
+**Status:** L7 complete (faster reads through a read index). The optional steps remain.
 
 ## How it works
 
@@ -111,7 +111,7 @@ See [TESTING.md](docs/TESTING.md) for the full setup, seed replay, three- and fi
 - Sync the state a vote or acknowledgement depends on before sending it.
 - Snapshot each node's map, discard the log entries it covers and send the snapshot to followers that fall behind it.
 - Run a seeded simulation of whole clusters in `cargo test`, checking Raft's safety properties at every step, and replay any failing seed.
-- Implement reads through the log and through a read index, then compare their latencies.
+- Answer reads through the log and through a read index (`node --read-index`), and compare their latencies: at the median, about 33 ms against 66 ms on 3 nodes ([DESIGN.md](docs/DESIGN.md#reads)).
 
 ## Limits
 

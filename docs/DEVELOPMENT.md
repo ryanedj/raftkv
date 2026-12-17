@@ -11,7 +11,7 @@ How raftkv is built: the order of the steps, the Claude skills made along the wa
 - [x] L4: committing and answering clients
 - [x] L5: the on-disk log, and restarts in the simulation
 - [x] L6: forwarding to the leader, and snapshots
-- [ ] L7: faster reads through a read index
+- [x] L7: faster reads through a read index
 
 Optional: pre-vote, membership changes, and Chained Raft compared with this one.
 
@@ -28,7 +28,7 @@ The steps follow Maelstrom's order, as in [PLAN.md](../PLAN.md). Each step has i
 | L4 | Commit and answers (5, 6) | Figure 8's test passes, the simulation's checks hold, and the chapter's last run (`--concurrency 4n --rate 30 --time-limit 60 --nemesis partition --nemesis-interval 10 --test-count 10`) passes on 3 and 5 nodes |
 | L5 | The on-disk log, its failing-file tests, and restarts in the simulation | The disk tests pass, and the simulation's crashes and restarts never break a check |
 | L6 | Forwarding to the leader (6) and snapshots (8) | The simulation installs snapshots under faults, the L4 run passes with N = 100 on 3 and 5 nodes, and `11` comes only from a node that knows no leader or from a replaced entry |
-| L7 | Faster reads (9), with the read switch | The simulation's read check holds with pauses, the L4 run passes with both switches, and Maelstrom's latency graphs are compared |
+| L7 | Faster reads (9), with the read switch | The simulation's read check holds with pauses, the L4 run passes with both switches, and the read latencies are compared from Maelstrom's histories, its graphs looked at |
 | Optional | Pre-vote, membership changes, Chained Raft compared with this one | |
 
 ## Claude skills
@@ -45,4 +45,4 @@ Each skill is introduced when its task first appears.
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): description`, with the types `feat`, `fix`, `test`, `docs`, `refactor`, `ci` and `chore`. The scope is a crate name (`raft`, `node`), left out when a change spans several.
 
-CI (GitHub Actions), on each push and pull request to `main`, runs the formatting, Clippy and test commands documented in [TESTING.md](TESTING.md#running-the-tests), on Ubuntu and Windows as described there. It also runs the Maelstrom workload described in [TESTING.md](TESTING.md#running-maelstrom). The Maelstrom CI run uses the chapter's last run on 3 nodes since L4, and the single-node run before then.
+CI (GitHub Actions), on each push and pull request to `main`, runs the formatting, Clippy and test commands documented in [TESTING.md](TESTING.md#running-the-tests), on Ubuntu and Windows as described there. It also runs the Maelstrom workload described in [TESTING.md](TESTING.md#running-maelstrom). The Maelstrom CI run uses the chapter's last run on 3 nodes since L4, and the single-node run before then. Since L7 it runs twice, in parallel jobs: with reads through the log and with `-- --read-index`.

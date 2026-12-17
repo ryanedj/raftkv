@@ -4,6 +4,7 @@ mod commit;
 mod common;
 mod election;
 mod forwarding;
+mod reads;
 mod replication;
 mod simulation;
 mod snapshots;

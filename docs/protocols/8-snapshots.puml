@@ -20,7 +20,7 @@ end box
 note over L, FD
 given for each node: <latex>M</latex> its map, <latex>a</latex> its last applied index, <latex>c</latex> its commit index, <latex>\mathit{Log}</latex> its log, <latex>\mathit{term}(i)</latex> the term of entry <latex>i</latex>;
 <latex>P = (M, P.\mathtt{index}, P.\mathtt{term})</latex> its snapshot; <latex>N</latex> how many entries the log may hold before a snapshot;
-steps 1 and 2 run on every node, shown here on <latex>l</latex>
+steps 1 and 2 run on every node, shown here on <latex>l</latex>; <latex>\rho</latex> the leader's round, sent and echoed as in 4
 end note
 
 == Taking a snapshot (from 2, step 7) ==
@@ -56,10 +56,10 @@ opt if <latex>\mathit{next}[f] - 1 < P.\mathtt{index}</latex>
     3. send the whole snapshot
   end rnote
 
-  L -> F : InstallSnapshot <latex>(t, l, P.\mathtt{index}, P.\mathtt{term}, M)</latex>
+  L -> F : InstallSnapshot <latex>(t, l, P.\mathtt{index}, P.\mathtt{term}, M, \rho)</latex>
 
   rnote over F #d1d5ef
-    4. a leader of its term, or refuse (as in 4, step 2)
+    4. a leader of its term, or refuse (as in 4, step 2): the refusal carries round 0
   end rnote
 
   alt if <latex>P.\mathtt{index} \leq c_f</latex>
@@ -87,7 +87,7 @@ opt if <latex>\mathit{next}[f] - 1 < P.\mathtt{index}</latex>
 
   end
 
-  F --> L : <latex>(t_f, \mathtt{ok}, m = P.\mathtt{index})</latex>
+  F --> L : <latex>(t_f, \rho, \mathtt{ok}, m = P.\mathtt{index})</latex>
 
   rnote over L #d1d5ef
     7. take the reply into account, as in 4, step 5

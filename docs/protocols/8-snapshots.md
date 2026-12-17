@@ -56,7 +56,8 @@ function on_install_snapshot(core, from, request, output):
     adopt_higher_term(core, request.term, output)                    // calls 3
     if request.term != core.term:
         (hint_index, hint_term) = last_not_after_term(core, request.last_index, request.last_term)
-        output.send.add(from, AppendReply(core.term, request.round, Refused,
+        // round 0, as for a request of a passed term in 4, step 3
+        output.send.add(from, AppendReply(core.term, 0, Refused,
                                           request.last_index, hint_index, hint_term))
         return
     core.role = Follower

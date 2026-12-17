@@ -6,6 +6,7 @@
 - `disk`: where the term, the vote, the log and the snapshot are saved
 - `inputs`: the receiving end of the channel the handler feeds with every message after `init` (1, step 5): the other nodes' Raft messages and the clients' requests
 - `runtime`: `maelstrom-node`'s runtime, to send and reply through
+- `read_index`: the read switch, from the node's arguments (1): when on, a client's `read` goes through [9. Faster reads](9-faster-reads.md), otherwise through the log like a write
 
 **Output:** none: the loop runs on a thread of its own until `inputs` closes, once stdin has closed ([1. Node startup](1-node-startup.md), step 6), or until the node exits, when Maelstrom kills it at the end of a test, a save fails (steps 4 and 7), or a message from another node or a send can only be a bug (steps 1 and 5).
 
@@ -13,7 +14,7 @@
 - [6. Client request](6-client-request.md), at steps 1 and 2 for each client request, at step 6 for each applied entry and, once they are applied, when the core's term changed, and at step 1 when `inputs` closes
 - [7. Apply to the map](7-apply.md), at step 6
 - [8. Snapshots](8-snapshots.md), at step 7, and at steps 3 and 6 when the core installed a snapshot sent by the leader
-- [9. Faster reads](9-faster-reads.md), at step 1 for a read when the read index switch is on, at step 2 through `core.step` for a `ReadIndex` or `ReadIndexReply`, and at step 6 to answer reads
+- [9. Faster reads](9-faster-reads.md), at step 1 for a read when the read index switch is on, and when `inputs` closes, at step 2 through `core.step` for a `ReadIndex` or `ReadIndexReply`, and at step 6 to answer reads
 
 **Called by:** [1. Node startup](1-node-startup.md), at step 4; step 6 waits for it to end.
 
@@ -22,7 +23,7 @@
 The [sequence diagram](2-node-loop.puml) is the reference. Each numbered step below details the step with the same number in it.
 
 ```text
-function run_node_loop(core, map, disk, inputs, runtime):
+function run_node_loop(core, map, disk, inputs, runtime, read_index):
     enter the runtime's tokio context
     next_tick = now() + tick_interval
     waiting_clients = empty
@@ -34,6 +35,7 @@ function run_node_loop(core, map, disk, inputs, runtime):
         message = inputs.recv_timeout(next_tick - now())
         if message is Disconnected:
             answer_clients_when_inputs_close(waiting_clients, waiting_forwards)   // calls 6
+            refuse_reads_when_inputs_close(read_requests)                         // calls 9
             return
         if message is Timeout:
             input = Tick
@@ -48,8 +50,8 @@ function run_node_loop(core, map, disk, inputs, runtime):
             command = command_for(message)                                // calls 6
             if command is none:
                 continue
-            if command is a read and the read index switch is on:
-                input = read_input(message, read_requests)                // calls 9
+            if command is a read and read_index:
+                input = read_input(message, command, read_requests)       // calls 9
             else:
                 input = Propose(command)
 

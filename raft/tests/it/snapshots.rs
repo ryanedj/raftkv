@@ -1,27 +1,12 @@
 // Protocol 8's snapshots, and Figure 13's receiver rules 6 and 7.
 
-use raft::Role;
+use raft::{AppendEntries, InstallSnapshot, RequestVote, Role};
 
 use crate::common::{
-    Config, Core, H, Input, Message, Snapshot, accepted, append, append_committing, config, entry,
-    from, holding, refused_at, save, tick_until_output, vote_reply,
+    Config, Core, H, Input, Message, accepted, append, append_committing, config, entry, from,
+    holding, in_round, install_snapshot, leader_with_n1_behind_the_snapshot, refused_at, save,
+    sent_to_n1, snapshot, vote_reply,
 };
-
-fn snapshot(last_index: u64, last_term: u64) -> Snapshot {
-    Snapshot {
-        last_index,
-        last_term,
-        data: vec![last_index],
-    }
-}
-
-fn install_snapshot(term: u64, leader: &str, snapshot: Snapshot) -> Message {
-    Message::InstallSnapshot {
-        term,
-        leader: leader.to_string(),
-        snapshot,
-    }
-}
 
 /// A follower holding five entries of term 1, committed through the fourth.
 fn follower_committed_through_4() -> Core {
@@ -191,11 +176,13 @@ fn a_snapshot_is_the_last_entry_when_the_log_after_it_is_empty() {
         snapshot: Some(snapshot(5, 1)),
         ..config("n0", &["n1", "n2"])
     });
-    let request = |last_index| Message::RequestVote {
-        term: 2,
-        candidate: "n1".to_string(),
-        last_index,
-        last_term: 1,
+    let request = |last_index| {
+        Message::RequestVote(RequestVote {
+            term: 2,
+            candidate: "n1".to_string(),
+            last_index,
+            last_term: 1,
+        })
     };
 
     let behind = voter.step(from("n1", request(4)));
@@ -209,55 +196,39 @@ fn a_snapshot_is_the_last_entry_when_the_log_after_it_is_empty() {
 
 #[test]
 fn a_leader_sends_its_snapshot_to_a_follower_that_refuses_inside_it() {
-    let mut core = Core::new(Config {
-        term: 1,
-        snapshot: Some(snapshot(5, 1)),
-        log: vec![entry(6, 1)],
-        ..config("n0", &["n1", "n2"])
-    });
-    tick_until_output(&mut core);
-    core.step(from("n1", vote_reply(2, true)));
-    assert_eq!(core.role(), Role::Leader);
-
-    // n1 holds nothing: its refusal sends the leader's next index into the snapshot
-    core.step(from("n1", refused_at(2, 6, 0, 0)));
+    // n1 holds nothing: its refusal sent the leader's next index into the snapshot
+    let mut core = leader_with_n1_behind_the_snapshot();
     let mut sent = Vec::new();
     for _ in 0..H {
-        sent.extend(core.step(Input::Tick).send);
+        sent.extend(sent_to_n1(&core.step(Input::Tick)).into_iter().cloned());
     }
 
+    // Elected in round 1, and the snapshot goes at the H-th tick after
     let snapshots: Vec<_> = sent
         .iter()
-        .filter(|(to, message)| to == "n1" && matches!(message, Message::InstallSnapshot { .. }))
+        .filter(|message| matches!(message, Message::InstallSnapshot(InstallSnapshot { .. })))
         .collect();
     assert_eq!(
         snapshots,
-        [&("n1".to_string(), install_snapshot(2, "n0", snapshot(5, 1)))]
+        [&in_round(
+            u64::from(H) + 1,
+            install_snapshot(2, "n0", snapshot(5, 1))
+        )]
     );
 
     // Its reply moves n1 on: the next request carries the entries after the snapshot
     core.step(from("n1", accepted(2, 5)));
     let output = core.step(Input::Tick);
-    let to_n1: Vec<_> = output.send.iter().filter(|(to, _)| to == "n1").collect();
-    assert_eq!(to_n1.len(), 1);
     assert!(matches!(
-        to_n1.first(),
-        Some((_, Message::AppendEntries { previous_index: 5, previous_term: 1, entries, .. }))
+        sent_to_n1(&output).as_slice(),
+        [Message::AppendEntries(AppendEntries { previous_index: 5, previous_term: 1, entries, .. })]
             if entries.len() == 2
     ));
 }
 
 #[test]
 fn a_commit_does_not_make_a_follower_behind_the_snapshot_due() {
-    let mut core = Core::new(Config {
-        term: 1,
-        snapshot: Some(snapshot(5, 1)),
-        log: vec![entry(6, 1)],
-        ..config("n0", &["n1", "n2"])
-    });
-    tick_until_output(&mut core);
-    core.step(from("n1", vote_reply(2, true)));
-    core.step(from("n1", refused_at(2, 6, 0, 0)));
+    let mut core = leader_with_n1_behind_the_snapshot();
 
     // n2 acknowledges the no-op, which commits it
     core.step(from("n2", accepted(2, 7)));

@@ -1,10 +1,10 @@
 // Protocol 5 step by step, and Figure 8 of the paper.
 
-use raft::{Role, Term};
+use raft::{Role, Term, VoteReply};
 
 use crate::common::{
     Config, Core, Input, Message, Output, accepted, append, command, config, core, entry, from,
-    heartbeat, leader, leader_of, tick_until_output, vote_reply,
+    heartbeat, leader, leader_of, log_of, tick_until_output, vote_reply,
 };
 
 /// A leader of term 1 among five nodes, with "proposals" commands appended.
@@ -175,7 +175,7 @@ fn restarted(me: &str, term: Term, terms: &[Term]) -> Core {
         .collect();
     Core::new(Config {
         term,
-        log: terms.iter().zip(1..).map(|(t, i)| entry(i, *t)).collect(),
+        log: log_of(terms),
         ..config(me, &peers)
     })
 }
@@ -328,7 +328,7 @@ fn figure_8_an_entry_of_the_leaders_term_commits_the_older_one_and_stops_s5() {
     let asked = stands_for(s5, 5);
     let mut granted = 0;
     for (voter, name) in [(&mut *s2, "n1"), (&mut *s3, "n2"), (&mut *s4, "n3")] {
-        let Message::VoteReply { granted: yes, .. } =
+        let Message::VoteReply(VoteReply { granted: yes, .. }) =
             deliver(voter, "n4", message_to(&asked, name))
         else {
             panic!("a vote reply");

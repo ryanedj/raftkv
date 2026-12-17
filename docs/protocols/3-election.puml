@@ -77,7 +77,8 @@ group on each tick, for a follower or a candidate
   alt if <latex>|V| \geq q</latex>
 
     rnote over C #ffffff
-      <latex>\scriptstyle \mathtt{leader};\ \ \forall p \neq c: \ \mathtt{next}[p] \leftarrow i_{last} + 1,\ \ \mathtt{match}[p] \leftarrow 0;\ \ \text{append a no-op of term } t</latex>
+      <latex>\scriptstyle \mathtt{leader};\ \ \forall p \neq c: \ \mathtt{next}[p] \leftarrow i_{last} + 1,\ \ \mathtt{match}[p] \leftarrow 0,\ \ \mathit{acked}[p] \leftarrow 0;\ \ \rho \leftarrow 0;\ \ \text{append a no-op of term } t \text{ at } z = i_{last} + 1</latex>
+      // <latex>\scriptstyle \rho</latex>, <latex>\scriptstyle \mathit{acked}</latex> and <latex>\scriptstyle z</latex> as in 9
     end rnote
 
     ref over C, W : call 4. replication, at once

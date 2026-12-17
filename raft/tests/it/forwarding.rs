@@ -1,14 +1,14 @@
 // Protocol 6's forwarding.
 
-use raft::Role;
+use raft::{Forward, Role};
 
 use crate::common::{
-    Entry, Input, Message, Output, Payload, core, from, heartbeat, leader, save, tick_until_output,
-    vote_reply,
+    Entry, Input, Message, Output, Payload, core, follower, from, heartbeat, leader, save,
+    tick_until_output, vote_reply,
 };
 
 fn forward(term: u64, id: u64, command: u64) -> Message {
-    Message::Forward { term, id, command }
+    Message::Forward(Forward { term, id, command })
 }
 
 fn forwarded_entry(index: u64, term: u64, id: u64, command: u64) -> Entry {
@@ -27,8 +27,7 @@ fn forwarded_entry(index: u64, term: u64, id: u64, command: u64) -> Entry {
 
 #[test]
 fn a_follower_that_knows_its_leader_forwards_and_appends_nothing() {
-    let mut core = core(&["n1", "n2"]);
-    core.step(from("n1", heartbeat(1, "n1")));
+    let mut core = follower();
 
     let output = core.step(Input::Propose(7));
 
@@ -41,8 +40,7 @@ fn a_follower_that_knows_its_leader_forwards_and_appends_nothing() {
 
 #[test]
 fn each_forward_gets_its_own_id() {
-    let mut core = core(&["n1", "n2"]);
-    core.step(from("n1", heartbeat(1, "n1")));
+    let mut core = follower();
 
     let first = core.step(Input::Propose(7)).forwarded;
     let second = core.step(Input::Propose(8)).forwarded;

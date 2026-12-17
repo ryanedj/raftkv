@@ -1,24 +1,24 @@
 // Protocol 3, step by step.
 
-use raft::{Role, Term};
+use raft::{RequestVote, Role, Term, VoteReply};
 
 use crate::common::{
-    Config, Core, E, Input, Message, Output, config, core, entry, from, heartbeat, leader, save,
-    tick_until_output, vote_reply,
+    Config, Core, E, Input, Message, Output, config, core, entry, follower, from, leader, save,
+    tick_until_output, to_both, vote_reply,
 };
 
 fn request_vote(term: Term, candidate: &str, last_index: u64, last_term: Term) -> Message {
-    Message::RequestVote {
+    Message::RequestVote(RequestVote {
         term,
         candidate: candidate.to_string(),
         last_index,
         last_term,
-    }
+    })
 }
 
 fn granted(output: &Output) -> bool {
     match output.send.as_slice() {
-        [(_, Message::VoteReply { granted, .. })] => *granted,
+        [(_, Message::VoteReply(VoteReply { granted, .. }))] => *granted,
         other => panic!("expected one vote reply, got {other:?}"),
     }
 }
@@ -69,10 +69,7 @@ fn a_candidate_saves_its_vote_and_asks_every_peer() {
     assert_eq!(core.role(), Role::Candidate);
     assert_eq!(core.term(), 4);
     assert_eq!(output.save, Some(save(4, Some("n0"))));
-    assert_eq!(
-        output.send,
-        ["n1", "n2"].map(|peer| (peer.to_string(), request_vote(4, "n0", 2, 3)))
-    );
+    assert_eq!(output.send, to_both(&request_vote(4, "n0", 2, 3)));
 }
 
 #[test]
@@ -115,8 +112,7 @@ fn a_higher_term_turns_a_leader_into_a_follower() {
 
 #[test]
 fn a_higher_term_forgets_the_leader_of_the_last_term() {
-    let mut core = core(&["n1", "n2"]);
-    core.step(from("n1", heartbeat(1, "n1")));
+    let mut core = follower();
     assert_eq!(core.leader().map(String::as_str), Some("n1"));
 
     core.step(from("n2", request_vote(2, "n2", 0, 0)));
@@ -126,8 +122,7 @@ fn a_higher_term_forgets_the_leader_of_the_last_term() {
 
 #[test]
 fn a_timeout_forgets_the_leader_of_the_last_term() {
-    let mut core = core(&["n1", "n2"]);
-    core.step(from("n1", heartbeat(1, "n1")));
+    let mut core = follower();
 
     tick_until_output(&mut core);
 

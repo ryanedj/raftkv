@@ -44,7 +44,9 @@ alt if <latex>n</latex> knows a leader <latex>l</latex>
   end rnote
 
   rnote over L #ffffff
+    // only if <latex>\scriptstyle l</latex> leads <latex>\scriptstyle t_n</latex>; otherwise the ReadIndex is dropped, with no reply
     <latex>\scriptstyle r.\mathtt{index} \leftarrow \max(c, z),\ \ r.\mathtt{round} \leftarrow \rho + 1,\ \ r.\mathtt{from} \leftarrow (n, \mathit{id})</latex>
+    // step 4's test also runs as soon as <latex>\scriptstyle r</latex> is queued: a single node is its own majority and gets no reply
   end rnote
 
   group on the next tick
@@ -61,7 +63,7 @@ alt if <latex>n</latex> knows a leader <latex>l</latex>
 
     ref over L, F : call 4. replication, steps 2 to 4
 
-    F --> L : reply, with <latex>\rho</latex>
+    F --> L : reply, with <latex>\rho</latex>; a refusal of a request from a term <latex>f</latex> has passed carries 0 instead
 
   end
 

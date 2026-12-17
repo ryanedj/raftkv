@@ -30,24 +30,17 @@ impl Map {
                 Some(value) => Answer::ReadOk {
                     value: value.clone(),
                 },
-                None => Answer::Error {
-                    code: 20,
-                    text: "key does not exist".to_string(),
-                },
+                None => Answer::error(20, "key does not exist"),
             },
             Command::Write { key, value } => {
                 self.entries.insert(key, value);
                 Answer::WriteOk
             }
             Command::Cas { key, from, to } => match self.entries.get_mut(&key) {
-                None => Answer::Error {
-                    code: 20,
-                    text: "key does not exist".to_string(),
-                },
-                Some(current) if *current != from => Answer::Error {
-                    code: 22,
-                    text: format!("expected {from}, found {current}"),
-                },
+                None => Answer::error(20, "key does not exist"),
+                Some(current) if *current != from => {
+                    Answer::error(22, format!("expected {from}, found {current}"))
+                }
                 Some(current) => {
                     *current = to;
                     Answer::CasOk
